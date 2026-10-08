@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import type { ExecutionFrame } from "../protocol/index.js";
+import type { ExecutionFrame } from "@allin-ai/agentkit-client/protocol";
 import {
+  CONSOLE_OBSERVE_PATH,
   CONSOLE_POLICY_APPROVAL_PATH,
   CONSOLE_PLUGIN_ACTION_PATH,
   CONSOLE_PLUGINS_PATH,
@@ -10,16 +11,17 @@ import {
   CONSOLE_TOOL_APPROVAL_PATH,
   LOGIN_APPROVE_PATH,
   LOGIN_DENY_PATH,
-} from "../routes.js";
+} from "@allin-ai/agentkit-client/routes";
 import {
   connectAgentEvents,
   mergeConsoleClientObservation,
   type AgentEventStream,
 } from "./events.js";
 import { deriveExecutions, framesForExecution, type ExecutionView } from "./executions.js";
-import { IssuesPanel } from "../issues/console-ui.js";
-import { CONSOLE_EVENT_BUFFER_LIMIT, type ConsoleSnapshot } from "../console/state.js";
-import type { HubObservation } from "../console/observable-store.js";
+import { consoleUrl } from "./url.js";
+import { IssuesPanel } from "./issues-panel.js";
+import { CONSOLE_EVENT_BUFFER_LIMIT, type ConsoleSnapshot } from "./observations.js";
+import type { HubObservation } from "./observations.js";
 
 const EMPTY_SNAPSHOT: ConsoleSnapshotFrame = {
   clients: [],
@@ -137,7 +139,10 @@ export type ToolApprovalObservationFrame = {
 export type StreamStatus = "connecting" | "open" | "reconnecting";
 
 /** SSE subscription hook: keeps the latest snapshot frame and live stream status. */
-export function useAgentEvents(): {
+export function useAgentEvents(options?: {
+  /** Hub 基址；不传 = 同源相对路径（web 端默认）。 */
+  baseUrl?: string;
+}): {
   snapshot: ConsoleSnapshotFrame | null;
   status: StreamStatus;
   approvals: ToolApprovalView[];
@@ -158,6 +163,7 @@ export function useAgentEvents(): {
   const [executionApprovals, setExecutionApprovals] = useState<
     ExecutionApprovalView[]
   >([]);
+  const baseUrl = options?.baseUrl;
   // Approvals answered locally while the snapshot still lists them: the next
   // snapshot reconciliation must not resurrect a card the operator dismissed.
   const dismissedRef = useRef<Set<string>>(new Set());
@@ -165,6 +171,8 @@ export function useAgentEvents(): {
 
   useEffect(() => {
     const stream: AgentEventStream = connectAgentEvents({
+      // 不传 url 时 events.ts 会退回相对路径常量，web 端行为不变。
+      url: baseUrl ? consoleUrl(baseUrl, CONSOLE_OBSERVE_PATH) : undefined,
       onSnapshot: (raw) => {
         const frame = raw as ConsoleSnapshotFrame;
         if (frame && Array.isArray(frame.frames)) {
@@ -302,7 +310,7 @@ export function useAgentEvents(): {
     decision: "allow" | "deny",
   ): Promise<void> => {
     try {
-      await fetch(CONSOLE_TOOL_APPROVAL_PATH, {
+      await fetch(consoleUrl(baseUrl, CONSOLE_TOOL_APPROVAL_PATH), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -322,7 +330,7 @@ export function useAgentEvents(): {
     decision: "allow" | "deny",
   ): Promise<void> => {
     try {
-      await fetch(CONSOLE_POLICY_APPROVAL_PATH, {
+      await fetch(consoleUrl(baseUrl, CONSOLE_POLICY_APPROVAL_PATH), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -636,7 +644,10 @@ const DELIVERY_STATE_LABEL: Record<string, string> = {
  */
 export function PluginPanel(props: {
   clients: ConsoleSnapshotFrame["clients"];
+  /** Hub 基址；不传 = 同源相对路径。 */
+  baseUrl?: string;
 }): ReactElement {
+  const baseUrl = props.baseUrl;
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [formClient, setFormClient] = useState<string | null>(null);
@@ -657,7 +668,7 @@ export function PluginPanel(props: {
     setBusy(`${clientId}:${pluginId}`);
     setMessage(null);
     try {
-      const response = await fetch(CONSOLE_PLUGIN_ACTION_PATH, {
+      const response = await fetch(consoleUrl(baseUrl, CONSOLE_PLUGIN_ACTION_PATH), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ clientId, action, pluginId }),
@@ -691,7 +702,7 @@ export function PluginPanel(props: {
     setBusy(`${clientId}:${pluginId ?? action}`);
     setMessage(null);
     try {
-      const response = await fetch(CONSOLE_PLUGINS_PATH, {
+      const response = await fetch(consoleUrl(baseUrl, CONSOLE_PLUGINS_PATH), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(
@@ -880,7 +891,10 @@ export function PluginPanel(props: {
  */
 export function RunForm(props: {
   clients: Array<{ clientId: string; projects?: string[] }>;
+  /** Hub 基址；不传 = 同源相对路径。 */
+  baseUrl?: string;
 }): ReactElement {
+  const baseUrl = props.baseUrl;
   const online = props.clients.filter(
     (client) => client.clientId.length > 0,
   );
@@ -899,7 +913,7 @@ export function RunForm(props: {
     setSubmitting(true);
     setStatus(null);
     try {
-      const response = await fetch(CONSOLE_RUNS_PATH, {
+      const response = await fetch(consoleUrl(baseUrl, CONSOLE_RUNS_PATH), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -1019,8 +1033,11 @@ export type ConsoleSection = "plugins" | "issues" | "runs";
 
 export function ConsoleApp({
   section = "plugins",
+  baseUrl,
 }: {
   section?: ConsoleSection;
+  /** Hub 基址；不传 = 同源相对路径（web 端）。桌面端传内嵌 Hub 的地址。 */
+  baseUrl?: string;
 }): ReactElement {
   const {
     snapshot,
@@ -1029,7 +1046,7 @@ export function ConsoleApp({
     executionApprovals,
     respondExecutionApproval,
     respondApproval,
-  } = useAgentEvents();
+  } = useAgentEvents({ baseUrl });
   const [selectedExecutionId, setSelectedExecutionId] = useState<
     string | null
   >(null);
@@ -1079,14 +1096,14 @@ export function ConsoleApp({
         onRespond={respondExecutionApproval}
       />
       {section === "plugins" ? (
-        <PluginPanel clients={snapshot?.clients ?? []} />
+        <PluginPanel clients={snapshot?.clients ?? []} baseUrl={baseUrl} />
       ) : section === "issues" ? (
-        <IssuesPanel clients={snapshot?.clients ?? []} />
+        <IssuesPanel clients={snapshot?.clients ?? []} baseUrl={baseUrl} />
       ) : (
         <div className="console-grid">
           <section className="console-panel">
             <h3 className="console-panel-title">发起执行</h3>
-            <RunForm clients={snapshot?.clients ?? []} />
+            <RunForm clients={snapshot?.clients ?? []} baseUrl={baseUrl} />
           </section>
           <section className="console-panel console-panel-history">
             <h3 className="console-panel-title">历史会话</h3>

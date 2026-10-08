@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { deriveExecutions, framesForExecution } from "./executions.js";
-import type { ExecutionFrame } from "../protocol/index.js";
+import type { ExecutionFrame } from "@allin-ai/agentkit-client/protocol";
 
 const frame = (over: Partial<ExecutionFrame> & { executionId?: string }): ExecutionFrame => ({
   executionId: "e1", eventSeq: 0, kind: "journal", rows: [],

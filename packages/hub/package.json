@@ -29,7 +29,6 @@
     "./paths": "./src/paths.ts",
     "./console": "./src/console/index.ts",
     "./console-ui": "./src/console-ui/index.ts",
-    "./console-ui/styles.css": "./src/console-ui/styles.css",
     "./issues": "./src/issues/index.ts",
     "./web": "./web/server.ts",
     "./cli": "./src/cli/commands.ts"
@@ -93,7 +92,6 @@
         "import": "./dist/hub/src/console-ui/index.js",
         "default": "./dist/hub/src/console-ui/index.js"
       },
-      "./console-ui/styles.css": "./dist/hub/src/console-ui/styles.css",
       "./issues": {
         "types": "./dist/hub/src/issues/index.d.ts",
         "import": "./dist/hub/src/issues/index.js",
@@ -122,10 +120,11 @@
     "web:dev": "tsx src/cli/main.ts web --dev"
   },
   "dependencies": {
-    "ws": "^8.18.0",
-    "next": "15.5.25",
+    "@allin-ai/agentkit-console": "workspace:*",
     "@types/react": "^19.0.0",
+    "next": "15.5.25",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "ws": "^8.18.0"
   }
 }

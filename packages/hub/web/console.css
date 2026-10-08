@@ -1,5 +1,5 @@
-/* Console shell: @allinai/agentkit/console-ui dark theme + mobile viewport fit. */
-@import "@allin-ai/agentkit-hub/console-ui/styles.css";
+/* Console shell: @allinai/agentkit/console dark theme + mobile viewport fit. */
+@import "@allin-ai/agentkit-console/styles.css";
 
 html,
 body {

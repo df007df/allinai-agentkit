@@ -1,5 +1,5 @@
-import { CONSOLE_OBSERVE_PATH } from "../routes.js";
-import type { HubObservation } from "../console/observable-store.js";
+import { CONSOLE_OBSERVE_PATH } from "@allin-ai/agentkit-client/routes";
+import type { HubObservation } from "./observations.js";
 import type { ConsoleSnapshotFrame } from "./components.js";
 
 /** Keep the client choices current while the initial snapshot's SSE stays open. */

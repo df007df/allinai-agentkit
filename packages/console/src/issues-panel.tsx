@@ -10,14 +10,15 @@ import {
 import {
   CONSOLE_ISSUE_INBOX_PATH,
   CONSOLE_ISSUES_PATH,
-} from "../routes.js";
+} from "@allin-ai/agentkit-client/routes";
 import { formatMentionLink } from "./mention.js";
+import { consoleUrl } from "./url.js";
 import {
   ISSUE_PRIORITIES,
   ISSUE_STATUSES,
   type IssuePriority,
   type IssueStatus,
-} from "./types.js";
+} from "./issue-types.js";
 
 /** Override points for hosts that want localized or custom copy. */
 export type IssuePanelStrings = {
@@ -110,9 +111,14 @@ const PRIORITY_WEIGHT: Record<IssuePriority, number> = {
   P3: 3,
 };
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
-  if (!response.ok) throw new Error(`${path} failed: ${response.status}`);
+async function fetchJson<T>(
+  baseUrl: string | undefined,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const url = consoleUrl(baseUrl, path);
+  const response = await fetch(url, init);
+  if (!response.ok) throw new Error(`${url} failed: ${response.status}`);
   return (await response.json()) as T;
 }
 
@@ -291,8 +297,11 @@ function MentionBox(props: MentionBoxProps): ReactElement {
 export function IssuesPanel(props: {
   clients?: ReadonlyArray<IssuePanelClient>;
   strings?: IssuePanelStrings;
+  /** Hub 基址；不传 = 同源相对路径。 */
+  baseUrl?: string;
 }): ReactElement {
   const copy = { ...DEFAULT_STRINGS, ...props.strings };
+  const baseUrl = props.baseUrl;
   const dir = mentionDirectory(props.clients ?? []);
   const [issues, setIssues] = useState<IssueSummaryView[]>([]);
   const [inbox, setInbox] = useState<InboxItemView[]>([]);
@@ -310,8 +319,8 @@ export function IssuesPanel(props: {
   const refresh = useCallback(async () => {
     try {
       const [issueList, inboxList] = await Promise.all([
-        fetchJson<{ issues: IssueSummaryView[] }>(CONSOLE_ISSUES_PATH),
-        fetchJson<{ items: InboxItemView[] }>(CONSOLE_ISSUE_INBOX_PATH),
+        fetchJson<{ issues: IssueSummaryView[] }>(baseUrl, CONSOLE_ISSUES_PATH),
+        fetchJson<{ items: InboxItemView[] }>(baseUrl, CONSOLE_ISSUE_INBOX_PATH),
       ]);
       setIssues(issueList.issues);
       setInbox(inboxList.items);
@@ -319,7 +328,7 @@ export function IssuesPanel(props: {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  }, []);
+  }, [baseUrl]);
 
   useEffect(() => {
     void refresh();
@@ -328,6 +337,7 @@ export function IssuesPanel(props: {
   async function openIssue(ref: string): Promise<void> {
     try {
       const detail = await fetchJson<IssueDetailView>(
+        baseUrl,
         `${CONSOLE_ISSUES_PATH}?ref=${encodeURIComponent(ref)}`,
       );
       setSelected(detail);
@@ -338,7 +348,7 @@ export function IssuesPanel(props: {
 
   async function post(action: Record<string, unknown>): Promise<void> {
     try {
-      await fetchJson(CONSOLE_ISSUES_PATH, {
+      await fetchJson(baseUrl, CONSOLE_ISSUES_PATH, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(action),

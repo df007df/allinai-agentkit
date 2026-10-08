@@ -1,4 +1,8 @@
-import type { ExecutionFrame, ExecutionOutcome, ExecutionPhase } from "../protocol/index.js";
+import type {
+  ExecutionFrame,
+  ExecutionOutcome,
+  ExecutionPhase,
+} from "@allin-ai/agentkit-client/protocol";
 
 export type ExecutionView = {
   executionId: string;
