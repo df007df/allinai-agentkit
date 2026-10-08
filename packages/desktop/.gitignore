@@ -1,0 +1,7 @@
+node_modules
+dist
+# Playwright 运行产物：失败时的截图/trace，默认不该进版本库
+test-results
+playwright-report
+blob-report
+.playwright

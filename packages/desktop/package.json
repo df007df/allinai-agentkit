@@ -1,0 +1,35 @@
+{
+  "name": "@allin-ai/agentkit-client-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AgentKit Client \u684c\u9762\u4f34\u4fa3\uff08Tauri 2\uff09\uff1a\u770b\u677f\u3001Hub \u4e0e\u5b88\u62a4\u751f\u547d\u5468\u671f\u3001\u8fd0\u884c\u73af\u5883\u4e0e\u63a7\u5236\u53f0\uff1b\u63a7\u5236\u53f0\u76f4\u63a5\u590d\u7528 agentkit-hub \u7684 console-ui\uff0c\u4e0e web \u7aef\u4ea4\u4e92\u5b8c\u5168\u4e00\u81f4\u3002",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "test:e2e": "playwright test --config=playwright.config.ts",
+    "test:e2e:headed": "playwright test --config=playwright.config.ts --headed",
+    "test:e2e:ui": "playwright test --config=playwright.config.ts --ui"
+  },
+  "dependencies": {
+    "@allin-ai/agentkit-client": "workspace:*",
+    "@allin-ai/agentkit-console": "workspace:*",
+    "@tauri-apps/api": "^2.1.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@tauri-apps/cli": "^2.1.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "^1.63.0",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.5"
+  }
+}

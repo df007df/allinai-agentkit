@@ -22,5 +22,10 @@
     "packages/*/src/**/*.ts",
     "packages/*/src/**/*.tsx",
     "tests/**/*.ts"
+  ],
+  "exclude": [
+    // desktop 自带 tsconfig（bundler 解析 + React 18），根配置是 NodeNext + React 19，
+    // 两边不兼容；它自己的 `pnpm build` 里已经跑 tsc --noEmit。
+    "packages/desktop/src"
   ]
 }

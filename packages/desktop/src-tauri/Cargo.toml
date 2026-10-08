@@ -1,0 +1,21 @@
+[package]
+name = "agentkit-client-desktop"
+version = "0.1.0"
+description = "AgentKit Client 桌面伴侣：安装引导、守护生命周期、运行状态与显示"
+authors = ["allinai"]
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.33"
+sha2 = "0.10"
+
+[profile.release]
+strip = true
+lto = true
