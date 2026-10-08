@@ -170,6 +170,50 @@ export function createConsoleRuntime(options?: {
 }
 
 /** Returns true when the request was handled. Order: observe → login → beforeStatic → static. */
+/**
+ * 跨源开关。控制台默认是同源部署，不回 CORS 头；桌面端跑在 `tauri://` 源上、
+ * 或者要从另一台机器连局域网 hub 时，浏览器会把 SSE 和 POST 全拦掉，这时才开。
+ *
+ * 注意：开了 CORS 等于任何网页都能读这个控制台。控制台本身没有鉴权，所以这个
+ * 开关只在「宿主明确知道自己要跨源」时打开，默认关闭。
+ */
+export type ConsoleCorsOptions = {
+  /** 允许的来源；`"*"` 表示任意来源。 */
+  allowOrigins?: "*" | string[];
+};
+
+const CORS_SIMPLE_METHODS = "GET, POST, OPTIONS";
+
+function corsHeaders(
+  cors: ConsoleCorsOptions | undefined,
+  request: IncomingMessage,
+): Record<string, string> | null {
+  if (!cors) return null;
+  const origin = request.headers.origin;
+  const allowed = cors.allowOrigins ?? "*";
+  if (allowed === "*") {
+    // 带 Origin 的请求回具体来源而不是 `*`：EventSource 是同源策略最严格的
+    // 一类请求，`*` 对不上带 credentials 的组合，回显来源最稳。
+    return {
+      "access-control-allow-origin": origin ?? "*",
+      "access-control-allow-methods": CORS_SIMPLE_METHODS,
+      "access-control-allow-headers": "content-type",
+      "access-control-max-age": "600",
+      vary: "Origin",
+    };
+  }
+  if (typeof origin === "string" && allowed.includes(origin)) {
+    return {
+      "access-control-allow-origin": origin,
+      "access-control-allow-methods": CORS_SIMPLE_METHODS,
+      "access-control-allow-headers": "content-type",
+      "access-control-max-age": "600",
+      vary: "Origin",
+    };
+  }
+  return null;
+}
+
 export function createConsoleRouter(
   runtime: ConsoleRuntime,
   options?: {
@@ -178,12 +222,26 @@ export function createConsoleRouter(
       request: IncomingMessage,
       response: ServerResponse,
     ) => Promise<boolean>;
+    /** 跨源访问开关；不传 = 不回 CORS 头（保持同源部署的默认行为）。 */
+    cors?: ConsoleCorsOptions;
   },
 ): (request: IncomingMessage, response: ServerResponse) => Promise<boolean> {
   const staticHandler = options?.staticRoot
     ? createStaticHandler(options.staticRoot)
     : null;
   return async (request, response) => {
+    // CORS 头要在任何响应之前挂上（包括 403/404），否则浏览器读到的是失败。
+    const cors = corsHeaders(options?.cors, request);
+    if (cors) {
+      for (const [key, value] of Object.entries(cors)) {
+        response.setHeader(key, value);
+      }
+      if (request.method === "OPTIONS") {
+        response.writeHead(204);
+        response.end();
+        return true;
+      }
+    }
     const url = new URL(request.url ?? "/", "http://console.invalid");
     if (request.method === "GET" && url.pathname === CONSOLE_OBSERVE_PATH) {
       handleConsoleObserve(runtime.stream, request, response);
@@ -294,6 +352,16 @@ export async function startConsoleServer(options?: {
   /** Passed through to createConsoleRuntime; conventional files by default. */
   issuesDbPath?: string;
   tokensDbPath?: string;
+  /**
+   * 允许监听非回环地址时继续接受写操作。
+   *
+   * 写接口没有鉴权，默认是「只有本机连得上」兜底；一旦绑 0.0.0.0 就给所有写
+   * 操作回 403。要让局域网里别的机器用同一个 hub，宿主必须显式打开这个开关，
+   * 并且自己承担「同网段任何人都能审批/装插件/发起执行」的后果。
+   */
+  allowLan?: boolean;
+  /** 跨源访问开关（桌面端 / 跨机器连线用）。 */
+  cors?: ConsoleCorsOptions;
 }): Promise<ConsoleSiteHandle> {
   const host = options?.host ?? "127.0.0.1";
   const runtime = createConsoleRuntime({
@@ -301,12 +369,14 @@ export async function startConsoleServer(options?: {
     issuesDbPath: options?.issuesDbPath,
     tokensDbPath: options?.tokensDbPath,
   });
-  runtime.stream.hostWarning = isLoopbackHost(host)
-    ? null
-    : `console 正监听非回环地址（--host ${host}），仅限受信任本机网络使用`;
+  runtime.stream.hostWarning =
+    isLoopbackHost(host) || options?.allowLan === true
+      ? null
+      : `console 正监听非回环地址（--host ${host}），仅限受信任本机网络使用`;
   const router = createConsoleRouter(runtime, {
     staticRoot: options?.staticRoot,
     beforeStatic: createIssueAgentApiHandler(runtime),
+    cors: options?.cors,
   });
   const server = http.createServer();
   runtime.hub.attach(server, {

@@ -44,6 +44,7 @@ export {
   createIssueAgentApiHandler,
   isLoopbackHost,
   startConsoleServer,
+  type ConsoleCorsOptions,
   type ConsoleRuntime,
   type ConsoleSiteHandle,
 } from "./runtime.js";

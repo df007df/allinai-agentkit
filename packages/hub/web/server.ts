@@ -121,6 +121,10 @@ export async function startWebHost(options?: {
   host?: string;
   dev?: boolean;
   configDir?: string;
+  /** 允许非回环地址上的写操作（局域网共享 hub 时用）。 */
+  allowLan?: boolean;
+  /** 跨源访问开关；桌面端与跨机器连线需要。 */
+  cors?: boolean;
 }): Promise<{
   url: string;
   hubUrl: string;
@@ -144,13 +148,15 @@ export async function startWebHost(options?: {
   // by design and rely on loopback-only deployment. Arm the warning (which the
   // router turns into 403s) whenever the host is non-loopback, so this gate
   // actually fires in the web package too.
-  runtime.stream.hostWarning = isLoopbackHost(host)
-    ? null
-    : `console 正监听非回环地址（--host ${host}），仅限受信任本机网络使用`;
+  runtime.stream.hostWarning =
+    isLoopbackHost(host) || options?.allowLan === true
+      ? null
+      : `console 正监听非回环地址（--host ${host}），仅限受信任本机网络使用`;
   // Issue REST API (/_agentkit/api/v1/issues*) authenticates registry
   // tokens; it runs ahead of the console router's static fallback.
   const router = createConsoleRouter(runtime, {
     beforeStatic: createIssueAgentApiHandler(runtime),
+    cors: options?.cors ? { allowOrigins: "*" } : undefined,
   });
 
   const app = next({ dev, dir: import.meta.dirname });

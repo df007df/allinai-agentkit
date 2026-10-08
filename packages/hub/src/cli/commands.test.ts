@@ -14,7 +14,15 @@ test("Hub web command reports both endpoints and closes on shutdown", async () =
     waitForShutdown: async () => {},
   });
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(received, { port: 0, host: undefined, configDir: "/tmp/test-hub", dev: true });
+  assert.deepEqual(received, {
+    port: 0,
+    host: undefined,
+    configDir: "/tmp/test-hub",
+    dev: true,
+    // 两个开关默认关闭：控制台无鉴权，跨源与非回环都要宿主显式打开。
+    allowLan: false,
+    cors: false,
+  });
   assert.deepEqual(JSON.parse(result.output[0]!), {
     consoleUrl: "http://127.0.0.1:4317", hubWsUrl: "ws://127.0.0.1:4317/_agentkit/hub/v2/ws",
   });
@@ -32,6 +40,23 @@ test("Hub rejects invalid options before opening a server", async () => {
     });
     assert.equal(result.exitCode, 1, args.join(" "));
   }
+});
+
+test("Hub web command forwards the lan and cors switches", async () => {
+  let received: unknown;
+  await runHubCli(
+    ["web", "--host", "0.0.0.0", "--allow-lan", "--cors"],
+    {
+      write: () => {},
+      startWeb: async (options) => {
+        received = options;
+        return { url: "http://0.0.0.0:4317", hubUrl: "ws://0.0.0.0:4317/ws", close: async () => {} };
+      },
+      waitForShutdown: async () => {},
+    },
+  );
+  assert.match(JSON.stringify(received), /"allowLan":true/);
+  assert.match(JSON.stringify(received), /"cors":true/);
 });
 
 test("Hub closes its server even when the shutdown waiter fails", async () => {
