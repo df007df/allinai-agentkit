@@ -8,3 +8,10 @@ coverage/
 docs/
 .next/
 web/.next/
+
+# 本地工作笔记（agent memory）与编辑器工具配置。
+# 这些是每个人机器上各自的状态，不进版本库 —— 见 8eab1d8「keep internal
+# working notes out of the repository」。注意 .zcodeignore 自己会从本文件
+# 同步规则，所以这里只改这一个文件。
+.workbuddy/
+.zcodeignore
