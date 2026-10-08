@@ -99,6 +99,21 @@ export interface HubStore<Principal> {
     principal: Principal;
     clientId: string;
   }): Promise<InventoryReport | null>;
+  /**
+   * Optional: return the connection key this principal owns for `clientId`,
+   * or null when it does not own it.
+   *
+   * The Hub cannot compare opaque principals by value, so routing a downlink
+   * (plugin.sync) to a live socket needs the store's ownership verdict.
+   * Implement this when authorize() mints a fresh principal per request —
+   * the usual shape for a multi-tenant host resolving a token. When it is
+   * absent, the Hub falls back to matching the registered principal by
+   * reference, which holds for hosts that hand out a stable instance.
+   */
+  resolveConnectionKey?(input: {
+    principal: Principal;
+    clientId: string;
+  }): Promise<string | null>;
 }
 export interface AgentHubOptions<Principal> {
   authorize: HubAuthorizer<Principal>;

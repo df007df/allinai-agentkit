@@ -118,6 +118,20 @@ class RecordingStore implements HubStore<Principal> {
     this.calls.push({ method: "getInventory", input });
     return null;
   }
+  /**
+   * Ownership by value: two resolutions of the same token produce distinct
+   * objects that must still own the same client.
+   */
+  async resolveConnectionKey?(input: {
+    principal: Principal;
+    clientId: string;
+  }): Promise<string | null> {
+    this.calls.push({ method: "resolveKey", input });
+    const owner = this.owners.get(input.clientId);
+    return owner === input.principal.owner
+      ? `${owner}:${input.clientId}`
+      : null;
+  }
 }
 
 async function sleep(ms: number) {
@@ -793,16 +807,85 @@ test("syncPlugins pushes desired plugin state to the connected owner client", as
   });
   assert.equal(foreign.delivered, false);
 
-  assert.throws(
-    () =>
-      hub.syncPlugins({
-        principal,
-        targetClientId: "client-1",
-        revision: "bad",
-        plugins: [{ id: "", gitUrl: "", enabled: true }] as never,
-      }),
+  await assert.rejects(
+    hub.syncPlugins({
+      principal,
+      targetClientId: "client-1",
+      revision: "bad",
+      plugins: [{ id: "", gitUrl: "", enabled: true }] as never,
+    }),
     /Invalid plugin sync/,
   );
+});
+
+test("syncPlugins routes by the store's ownership verdict, not principal identity", async (t) => {
+  const { hub, store, connect } = await setup(t);
+  const { socket, messages } = await connect();
+  socket.send(JSON.stringify(hello));
+  await until(() => store.calls.some((call) => call.method === "pending"));
+
+  const desired = {
+    revision: "plugins-v9",
+    plugins: [
+      {
+        id: "demo-plugin",
+        gitUrl: "https://github.com/allin-ai/demo-plugin.git",
+        enabled: true,
+      },
+    ],
+  };
+
+  // A host that resolves its token per request hands the Hub a freshly built
+  // principal. It still owns client-1, so the push must still be delivered.
+  const reResolved: Principal = { owner: "alice", secret: "second-resolution" };
+  const delivered = await hub.syncPlugins({
+    principal: reResolved,
+    targetClientId: "client-1",
+    ...desired,
+  });
+  assert.equal(delivered.delivered, true);
+  await until(() => messages.length === 1);
+  assert.deepEqual(messages[0], { type: "plugin.sync", ...desired });
+
+  // A store verdict of null still refuses the push across owners.
+  const foreign = await hub.syncPlugins({
+    principal: { owner: "bob", secret: "other" },
+    targetClientId: "client-1",
+    ...desired,
+  });
+  assert.equal(foreign.delivered, false);
+  assert.equal(messages.length, 1, "foreign owner must not reach the socket");
+});
+
+test("syncPlugins falls back to principal identity for stores without the verdict", async (t) => {
+  const { hub, store, connect } = await setup(t);
+  // Hosts that predate resolveConnectionKey keep their historical behavior.
+  store.resolveConnectionKey = undefined;
+  const { socket, messages } = await connect();
+  socket.send(JSON.stringify(hello));
+  await until(() => store.calls.some((call) => call.method === "pending"));
+
+  const desired = { revision: "plugins-v10", plugins: [] };
+
+  // The very instance captured at registration still matches.
+  const stable = await hub.syncPlugins({
+    principal,
+    targetClientId: "client-1",
+    ...desired,
+  });
+  assert.equal(stable.delivered, true);
+  await until(() => messages.length === 1);
+
+  // A fresh-but-equal principal cannot be matched by reference alone; the
+  // Hub returns false rather than guessing at ownership.
+  const fresh: Principal = { owner: "alice", secret: "never-on-wire" };
+  const unmatched = await hub.syncPlugins({
+    principal: fresh,
+    targetClientId: "client-1",
+    ...desired,
+  });
+  assert.equal(unmatched.delivered, false);
+  assert.equal(messages.length, 1, "no second push without a store verdict");
 });
 
 test("onClientRegistered fires on first connect and every reconnect for level-up hooks", async (t) => {

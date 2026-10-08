@@ -128,6 +128,34 @@ export function createAgentHub<Principal>(
     );
   }
 
+  /**
+   * Find the live socket a downlink should reach. Ownership is the store's
+   * verdict whenever it offers one; the reference comparison is only a
+   * fallback for hosts whose authorize() returns a stable principal instance.
+   */
+  async function resolveConnection(
+    principal: Principal,
+    clientId: string,
+  ): Promise<ConnectedSocket<Principal> | null> {
+    if (store.resolveConnectionKey) {
+      const key = await store.resolveConnectionKey({ principal, clientId });
+      if (typeof key !== "string" || !key.trim()) return null;
+      const connection = sockets.get(key);
+      // Guard against a store returning a key for some other client.
+      if (!connection || connection.clientId !== clientId) return null;
+      return connection;
+    }
+    for (const connection of sockets.values()) {
+      if (
+        connection.clientId === clientId &&
+        Object.is(connection.principal, principal)
+      ) {
+        return connection;
+      }
+    }
+    return null;
+  }
+
   async function deliver(
     connection: ConnectedSocket<Principal>,
   ): Promise<void> {
@@ -402,7 +430,7 @@ export function createAgentHub<Principal>(
       }
       return stored;
     },
-    syncPlugins(input: {
+    async syncPlugins(input: {
       principal: Principal;
       targetClientId: string;
       revision: string;
@@ -423,19 +451,13 @@ export function createAgentHub<Principal>(
       if (!downlink || downlink.type !== "plugin.sync") {
         throw new TypeError("Invalid plugin sync");
       }
-      let connected: ConnectedSocket<Principal> | null = null;
-      for (const connection of sockets.values()) {
-        if (
-          connection.clientId === input.targetClientId &&
-          Object.is(connection.principal, input.principal)
-        ) {
-          connected = connection;
-          break;
-        }
-      }
-      if (!connected || !active(connected)) return Promise.resolve({ delivered: false });
+      const connected = await resolveConnection(
+        input.principal,
+        input.targetClientId,
+      );
+      if (!connected || !active(connected)) return { delivered: false };
       connected.socket.send(JSON.stringify(downlink));
-      return Promise.resolve({ delivered: true });
+      return { delivered: true };
     },
     getInventory(input: {
       principal: Principal;
