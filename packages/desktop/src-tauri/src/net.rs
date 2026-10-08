@@ -91,6 +91,60 @@ pub fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&text).map_err(|error| format!("解析 {url} 返回内容失败：{error}"))
 }
 
+/// 谁在监听这个 TCP 端口（返回 pid）。
+///
+/// 为什么需要它：sysinfo 在 macOS 上读不到别的进程的 argv（`cmd()` 返回空数组，
+/// 读 `/proc/<pid>/cmdline` 的那套在 macOS 上不存在，需要更高权限）。于是
+/// 「命令行含 allinai-agentkit-hub 且带 web」这个口径在 macOS 上一条都匹配不到，
+/// 停止功能会误报「本来就没在跑」。监听端口是唯一不依赖 argv 的可靠信号：
+/// Hub 必然在某个端口上 LISTEN。
+///
+/// 只认 LISTEN 状态：同一个端口上可能还有别的连接（浏览器访问 Hub 时会在
+/// 客户端侧也占一条记录），不加 `-sTCP:LISTEN` 会把这些一并捞进来。
+///
+/// 平台工具：macOS/Linux 用 lsof，Windows 用 netstat。都没装时返回空列表 ——
+/// 调用方据此回退到 argv 匹配，而不是假装「没在跑」。
+pub fn pids_listening_on(port: u16) -> Vec<u32> {
+    #[cfg(windows)]
+    let output = Command::new("netstat").args(["-ano", "-p", "TCP"]).output();
+    #[cfg(not(windows))]
+    let output = Command::new("lsof")
+        .args([
+            "-t",
+            "-sTCP:LISTEN",
+            &format!("-i:{port}"),
+        ])
+        .output();
+
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        // lsof 在「没有进程监听」时返回 1，不是错误语义。
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut pids: Vec<u32> = Vec::new();
+    for line in text.lines() {
+        #[cfg(windows)]
+        let candidate = {
+            // netstat -ano 的最后一列是 pid，且行尾含端口。
+            line.split_whitespace()
+                .last()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|_| line.contains(&format!(":{port}")))
+        };
+        #[cfg(not(windows))]
+        let candidate = line.trim().parse::<u32>().ok();
+        if let Some(pid) = candidate {
+            if pid > 0 && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
 /// 解开归档到目标目录，剥掉最外层那一级（node 与 python 的包都是单根目录）。
 pub fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest)

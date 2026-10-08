@@ -79,7 +79,7 @@ Rust 侧仍需自己实现控制面 socket（浏览器没有 unix socket），�
 
 - client 自启在 `main.rs` 的 `setup` 里起独立线程执行：探一次控制面（3s 超时），没在跑才拉起。**刻意失败不报错** —— CLI 没装、首次配置中，这些都很常见，不该在启动路径上抛错打断窗口打开；失败只写日志，真实状态由看板如实展示。
 - 自启与手动「启动」共用同一个 `spawn_daemon()`，守卫（控制面可连通 / 已有匹配进程）与日志落点完全一致。
-- Hub 的「由本机托管」只表示「桌面端要不要管这个进程」，**不再当手动启动的前置开关** —— 手动点「启动 Hub」本身就是明确意图，不需要先去勾复选框。
+- Hub 的「由本机托管」**只控制一件事：要不要扫描 Hub 进程来填 `pids`**（`commands.rs` 里唯一的用处是 `let pids = if managed { hubctl::matching_pids(port) } else { Vec::new() }`）。它**不影响**：启停按钮、`alive` 探测（走 curl）、启动 Hub（已刻意去掉这个前置拦截）。不勾只是看不到 pid，不影响功能。
 
 ## 与 web 共用 console-ui
 
@@ -95,6 +95,19 @@ Hub 是中心，桌面端**默认不启动**；要本机跑就在「配置 → H
 
 - `src-tauri/src/hubctl.rs`：定位 `allinai-agentkit-hub` → 分离拉起 `web` → 进程级停止 → curl 探活（打 `/_agentkit/console/snapshot`）。
 - 进程匹配口径：命令行含 `allinai-agentkit-hub` 且有一个 `web` **词**（按词匹配，`webui` 不会被误杀），与守护的匹配逻辑分开，两边启停互不误伤。
+- **但 macOS 上不能只靠命令行匹配**（见下节），所以实际定位走 `matching_pids(port)`：以「谁在 LISTEN 这个端口」为主，argv 交叉验证为辅。
+
+### 平台坑：macOS 读不到别的进程的命令行
+
+`sysinfo` 在 macOS 上对**其他**进程的 `cmd()` 一律返回空数组（读 `/proc/<pid>/cmdline` 那套在 macOS 不存在，sysctl 取 argv 需要更高权限）。`name()` 和 `exe()` 正常，只有 `cmd()` 空。
+
+后果：任何「命令行包含 X 就认定为某进程」的判定在 macOS 上一条都匹配不到 —— 停止功能会误报「本来就没在跑」，而进程其实活得好好的。`procs.rs`（守护侧）有同样的隐患。
+
+修法（`net::pids_listening_on`）：改用**监听端口**作为主判据，这是唯一不依赖 argv 的可靠信号 —— Hub 必然在某个端口上 LISTEN。`lsof -t -sTCP:LISTEN -i:<port>`（macOS/Linux）或 `netstat -ano`（Windows）都能拿到 pid。
+
+- `-sTCP:LISTEN` 必须加：浏览器访问 Hub 时会在客户端侧也占一条记录，不加会把这些一并捞进来。
+- argv 读得到时（Linux 等）仍做交叉验证；读不到就信端口 —— 能占住 Hub 端口起 HTTP 服务的进程除了 Hub 本身几乎没有别的可能，而误杀无关进程的代价远大于漏报。
+- 端口工具缺失或无监听者时退回 argv 匹配，不假装「没在跑」。
 - **局域网**：「允许局域网」勾上后绑 `0.0.0.0` 并给 Hub 传 `--allow-lan`。控制台的审批 / 装插件 / 发起执行接口**没有任何鉴权**，一直靠「只有本机连得上」兜底；开这个开关等于把整个网段放进来，UI 上有明确警告。不勾时维持原有的回环门禁（非回环监听下写操作 403）。
 - **跨源**：桌面端一律给 Hub 传 `--cors`，否则 `tauri://` 源连 SSE 都会被浏览器拦掉。Hub 侧默认不回 CORS 头，只有显式开 `--cors` 才回。
 - **连别人的 Hub**：「配置 → Hub → 外部 Hub 地址」填了就优先连它，不再管本地进程。局域网里多台 desktop 接同一个 hub 就靠这个。

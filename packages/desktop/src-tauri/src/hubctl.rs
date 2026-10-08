@@ -11,6 +11,10 @@ use std::process::{Command, Stdio};
 /// 匹配口径：命令行里有 hub 的可执行名，且有一个 `web` 这个**词**。
 /// 用词匹配而不是子串，否则 `webui` 这类别的子命令会被误杀。
 /// 与 procs.rs（守护）分开，避免两边的启停互相误杀。
+///
+/// **前提**：`cmdline` 读得到时才有意义。macOS 上 sysinfo 的 `cmd()` 对别的进程
+/// 返回空数组，所以真实判定走 `pids_listening_on`（见 `matching_pids`）。
+/// 这个函数只在 cmdline 可读的平台/权限下起作用。
 fn is_hub_web(cmdline: &str) -> bool {
     if !cmdline.contains("allinai-agentkit-hub") {
         return false;
@@ -85,6 +89,62 @@ pub fn list() -> Vec<HubProcess> {
     found
 }
 
+/// 该监听端口的 pid 是否确实是 Hub。
+///
+/// 端口只说明「有个进程在听」，不说明它是 Hub —— 所以用可读到的进程信息交叉验证。
+/// 调用方已确认 argv 读得到（见 `argv_visible`），这里读不到就保守判false，
+/// 避免误杀无关进程。
+fn pid_is_hub(pid: u32) -> bool {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]), true);
+    system
+        .processes()
+        .values()
+        .next()
+        .map(|process| {
+            let cmdline = process
+                .cmd()
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            is_hub_web(&cmdline) || cmdline.contains("allinai-agentkit-hub")
+        })
+        .unwrap_or(false)
+}
+
+/// 找出本机的 Hub 进程，跨平台可靠。
+///
+/// 优先用监听端口定位：这是唯一不依赖进程 argv 的信号，而 argv 在 macOS 上读不到
+/// 别的进程（`cmd()` 返回空）。argv 匹配作为补充保留 —— 有些平台（如 Linux /
+/// 同一用户下的进程）读得到，此时可以排除「恰好有别的进程占了这个端口」。
+pub fn matching_pids(port: u16) -> Vec<u32> {
+    let mut pids = net::pids_listening_on(port);
+    if pids.is_empty() {
+        // 端口工具不可用或没有匹配 → 退回 argv 口径（Linux 等可用场景）。
+        return list().into_iter().map(|item| item.pid).collect();
+    }
+    // 端口上这些进程的 argv 读得到时交叉验证一遍；读不到就信端口。
+    if argv_visible(&pids) {
+        pids.retain(|pid| pid_is_hub(*pid));
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// 这些进程的 argv 是否读得到。读得到才做交叉验证（否则 pid_is_hub 会全判 false）。
+fn argv_visible(pids: &[u32]) -> bool {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    pids.iter().any(|pid| {
+        system
+            .processes()
+            .iter()
+            .any(|(candidate, process)| candidate.as_u32() == *pid && !process.cmd().is_empty())
+    })
+}
+
 /// 分离拉起 `hub web`。stdout/stderr 落 desktop 自己的日志目录。
 pub fn spawn(
     cli: &str,
@@ -145,20 +205,24 @@ pub struct StopReport {
 }
 
 /// 进程级终止：控制面没有 stop 方法（与 client 守护同款理由）。
-pub fn terminate() -> StopReport {
+///
+/// `port` 是 Hub 的监听端口，用来定位进程 —— 见 `matching_pids` 为什么不用 argv。
+pub fn terminate(port: u16) -> StopReport {
+    let targets = matching_pids(port);
     let mut terminated = Vec::new();
     let mut system = sysinfo::System::new();
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    for (pid, process) in system.processes() {
-        let cmdline = process
-            .cmd()
+    for pid in &targets {
+        let Some(process) = system
+            .processes()
             .iter()
-            .map(|part| part.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !is_hub_web(&cmdline) {
+            .find(|(candidate, _)| candidate.as_u32() == *pid)
+            .map(|(_, process)| process)
+        else {
+            // 扫描与终止之间进程已经退出：算终止成功。
+            terminated.push(*pid);
             continue;
-        }
+        };
         #[cfg(unix)]
         let ok = process
             .kill_with(sysinfo::Signal::Term)
@@ -166,7 +230,7 @@ pub fn terminate() -> StopReport {
         #[cfg(windows)]
         let ok = process.kill();
         if ok {
-            terminated.push(pid.as_u32());
+            terminated.push(*pid);
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(600));
@@ -175,17 +239,8 @@ pub fn terminate() -> StopReport {
         let mut system = sysinfo::System::new();
         system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         for pid in &terminated {
-            let alive = system.processes().iter().any(|(candidate, process)| {
+            let alive = system.processes().iter().any(|(candidate, _)| {
                 candidate.as_u32() == *pid
-                    && {
-                        let cmdline = process
-                            .cmd()
-                            .iter()
-                            .map(|part| part.to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        is_hub_web(&cmdline)
-                    }
             });
             if alive {
                 remaining.push(*pid);
@@ -229,5 +284,37 @@ mod tests {
         assert!(!is_hub_web("allinai-agentkit-hub"));
         assert!(!is_hub_web("allinai-agentkit daemon"));
         assert!(!is_hub_web("allinai-agentkit-hub webui"));
+    }
+
+    /// 回归：macOS 上 sysinfo 读不到别的进程 argv（`cmd()` 返回空），
+    /// 所以停止功能不能只靠命令行匹配，否则会误报「本来就没在跑」。
+    ///
+    /// 这条测试真的起一个监听进程：用一个临时 TcpListener 占住随机端口，
+    /// 断言 `matching_pids` 能把它认出来 —— 也就是不依赖 argv 的那条路径可用。
+    #[test]
+    fn matching_pids_finds_a_listener_without_reading_argv() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        // 必须保持 listener 存活，否则端口马上就不存在了。
+        let found = matching_pids(port);
+        let own = std::process::id();
+        assert!(
+            found.contains(&own),
+            "监听 {port} 的进程（pid {own}）应当被匹配到，实际匹配到 {found:?} —— \
+             若这里为空，说明 pids_listening_on 退化了，停止功能在 macOS 上又会失灵"
+        );
+    }
+
+    /// 端口上没有监听者时不该凭空报出进程。
+    #[test]
+    fn matching_pids_is_empty_when_nothing_listens() {
+        // 先占住端口再放掉，确保这个端口刚被释放、不该有监听者。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        assert!(
+            matching_pids(port).is_empty(),
+            "没有进程监听的端口不该匹配出 pid"
+        );
     }
 }

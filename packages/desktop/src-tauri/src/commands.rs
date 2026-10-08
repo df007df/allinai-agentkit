@@ -603,7 +603,17 @@ pub async fn hub_status(state: State<'_, DesktopState>) -> Result<HubStatus, Str
     let hub_cli_path = resolved_hub_cli.map(|(path, _)| path);
     let hub_cli_path_fallback = hub_cli_path.clone();
     let status = blocking("探测 Hub", move || {
-        let pids = if managed { hubctl::list() } else { Vec::new() };
+        let pids = if managed {
+            hubctl::matching_pids(port)
+                .into_iter()
+                .map(|pid| hubctl::HubProcess {
+                    pid,
+                    cmdline: String::new(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let probe = hubctl::probe(&local);
         let lan_url = if allow_lan {
             hubctl::lan_address().map(|ip| format!("http://{ip}:{port}"))
@@ -681,7 +691,7 @@ pub async fn hub_spawn(state: State<'_, DesktopState>) -> Result<u32, String> {
     let allow_lan = settings.hub_allow_lan;
     blocking("拉起 Hub", move || {
         // 已经有在跑的就别再拉一个：第二个进程会抢同一个端口。
-        if !hubctl::list().is_empty() {
+        if !hubctl::matching_pids(port).is_empty() {
             return Err("Hub 已在运行".into());
         }
         hubctl::spawn(&cli, &log_path, &host, port, allow_lan, true)
@@ -691,7 +701,9 @@ pub async fn hub_spawn(state: State<'_, DesktopState>) -> Result<u32, String> {
 
 #[tauri::command]
 pub async fn hub_stop() -> Result<hubctl::StopReport, String> {
-    blocking("停止 Hub", hubctl::terminate).await
+    // 停止要按端口定位进程，所以得知道 Hub 绑在哪个端口（settings.hub_port）。
+    let port = blocking("读取 Hub 端口", || crate::settings::load().hub_port).await?;
+    blocking("停止 Hub", move || hubctl::terminate(port)).await
 }
 
 // ---- 杂项 ----
