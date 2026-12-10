@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-- 测试运行器从 node:test 迁移到 vitest 5：71 个测试文件统一 vitest 入口（断言保留 `node:assert/strict`），新增根级 `vitest.config.ts`（30s 超时、forks 池），`pnpm test` / `pnpm test:web` 改为 `vitest run`。web host 的 dev:false 用例在没有 next 生产构建（`.next`）的 checkout 上自动跳过，跑一次 `pnpm build` 后恢复执行。
+### P3 运行时重构：窄腰契约面 + 四轨协议接入（旧 CLI adapter 与 hooks 审批整体退役）
+
+- `packages/client/src/runtime/` 重排为「契约面 + 共享层 + 每轨一个目录」：`contract/`（AgentCapabilities/AgentDefinition 能力声明、统一 RuntimeEvent 词汇表 14 种判别联合、journal 行模型 8 种 body）、`shared/`（JournalAssembler 唯一管理 turn/item 身份与生命周期、RuntimeEvent→传输事件投影、有界 BoundedPayload head+sha256+truncated）、`codex/`、`pi/`、`claude/`、`zcode/`。
+- PlatformEvent 从「7 类 + 无类型 payload」升级为判别联合；`vendor` 裸透传退役，改为有界 `provider.frame`（head + byteLength + sha256 + truncated）。新增 `approval_request`/`usage`/`activity` 传输事件类型。
+- 带内审批全面替代外挂钩子：Codex 走 app-server `item/commandExecution|fileChange/requestApproval` 请求-响应；Pi 走 `--mode rpc` 的 `extension_ui` 请求/响应事件对；Claude 走 claude-agent-sdk `canUseTool`；zcode 维持 fail-closed（拒绝危险操作并如实上报，不伪造审批）。删除 claude-hooks、codex-hooks、codex-hooks-trust、pi-approval-extension 与 tool-approval HTTP bridge（control-http）；system-plugin 不再携带任何 hook 组件并清理旧安装的遗留 hook 文件。控制台决策链路不变：respond_tool_approval → supervisor → runner → adapter 协议回复。
+- 会话恢复：Codex `thread/resume`、Pi `--session`、Claude SDK `resume`；新增 `workspace/session-replay.ts`，recorder 的 events.jsonl 作为主机侧重放事实源（provider 原生恢复为主、重放兜底）。
+- RunnerManager：`approval_request` 挂起期间 stall/total 看门狗让位，可配 `approvalTimeoutMs`；`respondToolApproval` 路由进 owning adapter 的协议回复路径。
+- 模型列举：`AgentSessionModelOption` 行模型 + 各轨协议级 probe（Codex `model/list` 分页、Pi `get_available_models`），库形态不做缓存/TTL。
+- 删除旧 CLI adapter（claude/codex/pi + 三个 *-cli 事件映射文件）。Claude 改走 claude-agent-sdk（传输层可注入，协议级测试用 fake transport）。
+
+### 测试基建
+
+- 测试运行器从 node:test 迁移到 vitest 5：测试文件统一 vitest 入口（断言保留 `node:assert/strict`），新增根级 `vitest.config.ts`（30s 超时、forks 池），`pnpm test` / `pnpm test:web` 改为 `vitest run`。web host 的 dev:false 用例在没有 next 生产构建（`.next`）的 checkout 上自动跳过，跑一次 `pnpm build` 后恢复执行。
+- 新增协议级测试：Codex app-server JSON-RPC（请求-响应/审批/取消/模型分页，node stub server）、Pi rpc（turn 流/extension_ui 审批/--session、rpc stub）、Claude（canUseTool/resume，fake transport）、zcode fail-closed、assembler 快照语义。
 
 ## 0.6.1 — 2026-10-04
 
