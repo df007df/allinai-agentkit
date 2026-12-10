@@ -96,7 +96,7 @@
 │   └── deploy-helper/
 │       └── SKILL.md
 ├── .claude-plugin/marketplace.json ← claude 入口（可选；分发到 claude 需要）
-├── .codex-plugin/plugin.json       ← codex 入口（可选；可声明自带 hooks）
+├── .codex-plugin/plugin.json       ← codex 入口（可选）
 └── package.json                    ← pi 入口（pi.skills 指向 skills/）</code></pre>
           <p>
             manifest 最小形态：<code>{ "id": "my-plugin", "skills": ["skills/code-review", "skills/deploy-helper"] }</code>。
@@ -176,25 +176,21 @@
         <section id="hooks" class="doc-section">
           <h2>执行中的人工确认</h2>
           <p><strong>使用场景：</strong>Agent 执行任务时提出工具确认请求，需要人在控制台决定是否继续相关操作。</p>
-          <p><strong>解决问题：</strong>确认请求产生在本地 Agent 中，而操作人员可能正在 Hub 控制台观察任务，需要将请求和决定对应起来。</p>
-          <p><strong>提供方案：</strong>内置系统插件为 Codex、Claude、Pi 提供确认接入，通过本地审批桥把支持的请求展示到控制台，再把允许或拒绝决定回传到等待中的请求。</p>
-          <p>任务启动前审批由 Client 本地配置单独控制，默认自动启动；工具确认接入处理平台发出的确认请求。两者的使用说明见<a href="docs.html#features-security">授权、策略与人工审批</a>。</p>
+          <p><strong>解决问题：</strong>确认请求产生在本地 Agent 协议内，而操作人员可能正在 Hub 控制台观察任务，需要将请求和决定一一对应并回传。</p>
+          <p><strong>提供方案：</strong>工具确认是协议内的一次请求-响应：平台在执行受控操作前发出带请求 ID 的审批请求，Client 上抛控制台弹卡，人的决定按请求 ID 原路回传给等待中的请求。</p>
+          <p>任务启动前审批由 Client 本地配置单独控制，默认自动启动；工具确认处理平台发出的确认请求。两者的使用说明见<a href="docs.html#features-security">授权、策略与人工审批</a>。</p>
           <details class="doc-details">
-            <summary>平台 hooks、审批桥与默认行为参考</summary>
-            <p>当前适配的工具调用默认放行；接入的确认请求通过两段式审批桥登记并等待决定，人工明确拒绝时拦截相关操作。daemon 不在线、等待超时等情况的回退规则如下。</p>
-            <pre class="code-block"><code>agent 请求执行需确认的工具（ask-user 时刻）
-  → 平台 hooks（随 agentkit-system 插件进入受管项目）
-  → 段1：POST 审批桥注册 → 桥签发 requestId 并弹卡
-  → 段2：hook 携 requestId 挂等 → Console 人工 allow/deny
-  → 决定经 respond_tool_approval 原路唤醒 hook
-  → 人工拒绝才拦截，其余显式放行</code></pre>
+            <summary>各轨审批通道与默认行为参考</summary>
+            <pre class="code-block"><code>平台准备执行受控操作（命令 / 文件修改 / 工具调用）
+  → 协议内审批请求（带请求 ID）上抛 approval_request
+  → Console 弹卡，人工 allow / deny
+  → 决定经 respond_tool_approval 回到 owning adapter
+  → adapter 按协议回给等待中的请求；挂起期间看门狗让位</code></pre>
           <ul>
-            <li><strong>默认行为与回退</strong>：拦截只发生在人工明确 deny 时；daemon 不在线、超时或无人工记录一律放行（claude 侧放行为显式回包——平台语义是 hook 空回复即自动拒绝）；</li>
-            <li><strong>ask-user 时刻</strong>：claude = <code>PermissionRequest</code> 事件（平台准备请求授权时；<code>bypassPermissions</code> 会跳过该确认事件，因此 claude 运行采用默认权限模式、由 hook 回包实现放权）；codex = <code>pre_tool_use</code> 审批钩子（<code>danger-full-access</code> 沙箱不影响其触发）；pi = 扩展对执行/写类工具（bash/edit/write）的 <code>tool_call</code> 拦截；</li>
-            <li><strong>两段式闭环</strong>：requestId 把 Console 的卡片和挂起的 hook 一一对应，人工决定经现有 <code>respond_tool_approval</code> 通道回放——没有 requestId 转发就到不了 hook；</li>
-            <li><strong>插件作用域</strong>：hooks 随插件进入受管项目目录，只对受管会话生效——单独使用平台 CLI 的会话按该平台配置运行；</li>
-            <li><strong>三平台入口</strong>：claude = 插件 <code>hooks/hooks.json</code>（${CLAUDE_PLUGIN_ROOT}）；codex = 插件 manifest 的 hooks 组件（headless 路径自动托管信任）；pi = 包内 <code>pi.extensions</code> 扩展；</li>
-            <li><strong>不再有用户级安装</strong>：hooks 不是全局开关，跟插件走。</li>
+            <li><strong>四轨通道</strong>：codex = app-server <code>item/commandExecution|fileChange/requestApproval</code>；pi = <code>--mode rpc</code> 的 <code>extension_ui_request / extension_ui_response</code> 事件对；claude = agent-sdk <code>canUseTool</code> 回调；zcode 无审批通道，按 fail-closed 拒绝危险操作并如实上报，不伪造决定；</li>
+            <li><strong>请求 ID 对应</strong>：Client 以「run + 协议请求 ID」登记每个挂起请求，决定只回传给对应请求；run 结束时未答请求自动撤销（withdrawn）；</li>
+            <li><strong>等待语义</strong>：请求挂起期间该 run 停驻，stall/total 看门狗让位；超过 <code>approvalTimeoutMs</code>（可配）视为超时；</li>
+            <li><strong>不再有外挂钩子</strong>：审批不依赖平台 hooks 或插件注入，单独使用平台 CLI 的会话与本系统互不影响；旧版随系统插件分发的 hooks / 扩展遗留文件由新版 daemon 自动清理。</li>
           </ul>
           </details>
         </section>
@@ -208,8 +204,8 @@
             <li><strong>client-control 技能</strong>：从 CLI 手册生成，教 agent 操作宿主——
               装插件/skill、查 daemon 状态与日志、项目注册、数据目录布局；</li>
             <li><strong>Issues 技能</strong>：帮助 Agent 读取 Issue 背景、回复处理结论与更新状态；</li>
-            <li><strong>三平台 tool ask-user hooks</strong>：上一节的上报载体，随本插件的分发自动进入受管项目；</li>
-            <li><strong>幂等升级</strong>：内容随 Client 包版本更新，重复启动时保持一致。</li>
+            <li><strong>幂等升级</strong>：内容随 Client 包版本更新，重复启动时保持一致，
+              并自动清理旧版本遗留的 hooks / 扩展组件（工具确认已改为协议内审批）。</li>
           </ul>
         </section>
 
