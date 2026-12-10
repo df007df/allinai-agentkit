@@ -246,50 +246,56 @@ export function createPiAdapter(deps: CreatePiAdapterDeps = {}): PiAdapter {
         connection.kill("aborted");
       };
 
-      try {
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
-
-        const response = await connection.command("prompt", { message: input.prompt });
-        if (response.success !== true) {
-          throw new Error(string(response.error) ?? "pi prompt command failed");
-        }
-        const disposition = record(response.data).disposition;
-        if (disposition === "handled") {
-          // No run started: settle immediately with no assistant text.
-          settle(runtimeOutcomeEvents({ verdict: "completed", runtimeSessionId }));
-        }
-
-        // Bound the wait: agent_settled normally settles first; the poll is
-        // a safety net for servers that never emit it.
-        const deadline = Date.now() + PROMPT_SETTLE_TIMEOUT_MS;
-        const poll = setInterval(() => {
-          if (settled) return;
-          if (Date.now() > deadline) {
-            settle(platformErrorEvent("pi_run_timeout", "pi rpc run exceeded the settle timeout"));
-          }
-        }, SETTLE_POLL_MS);
-        poll.unref?.();
+      // The protocol flow runs in a pump; the transport stream drains the
+      // queue concurrently so events reach the consumer live.
+      const pumpStart = Date.now();
+      const pump = (async (): Promise<void> => {
         try {
-          for await (const event of queue) yield event;
-        } finally {
-          clearInterval(poll);
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
+
+          const response = await connection.command("prompt", { message: input.prompt });
+          if (response.success !== true) {
+            throw new Error(string(response.error) ?? "pi prompt command failed");
+          }
+          const disposition = record(response.data).disposition;
+          if (disposition === "handled") {
+            // No run started: settle immediately with no assistant text.
+            settle(runtimeOutcomeEvents({ verdict: "completed", runtimeSessionId }));
+          }
+          // agent_settled normally settles the run; the poll is the safety net.
+          await new Promise<void>((resolve) => {
+            const timer = setInterval(() => {
+              if (settled || Date.now() - pumpStart > PROMPT_SETTLE_TIMEOUT_MS) {
+                if (!settled) {
+                  settle(platformErrorEvent("pi_run_timeout", "pi rpc run exceeded the settle timeout"));
+                }
+                clearInterval(timer);
+                resolve();
+              }
+            }, SETTLE_POLL_MS);
+            timer.unref?.();
+          });
+        } catch (error) {
+          signal.removeEventListener("abort", abort);
+          if (!settled) {
+            if (signal.aborted) {
+              settle(runtimeOutcomeEvents({ verdict: "interrupted", runtimeSessionId }));
+            } else {
+              const message = error instanceof Error ? error.message : String(error);
+              connection.kill(`run failed: ${message}`);
+              settle(platformErrorEvent("pi_run_failed", message));
+            }
+          }
         }
-        return;
-      } catch (error) {
-        signal.removeEventListener("abort", abort);
-        if (settled) return;
-        if (signal.aborted) {
-          settle(runtimeOutcomeEvents({ verdict: "interrupted", runtimeSessionId }));
-          for await (const event of queue) yield event;
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        connection.kill(`run failed: ${message}`);
-        settle(platformErrorEvent("pi_run_failed", message));
-        for await (const event of queue) yield event;
-        return;
+      })();
+
+      // Drain the queue live; the pump settles and closes it.
+      for await (const event of queue) {
+        yield event;
       }
+      await pump;
+      return;
     },
   };
 }

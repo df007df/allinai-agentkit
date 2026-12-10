@@ -120,7 +120,8 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
       if (signal.aborted) abort();
       else signal.addEventListener("abort", abort, { once: true });
 
-      try {
+      const pump = (async (): Promise<void> => {
+        try {
         const messages = transport.query({
           prompt: input.prompt,
           options: {
@@ -199,12 +200,13 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
               emit(event);
               if (event.verdict === "completed") {
                 const snap = assembler.snapshot();
-                const finalText = snap.rows
+                const assembled = snap.rows
                   .filter((row) => row.body.kind === "message" && row.body.role === "assistant")
                   .map((row) => (row.body as { text: string }).text)
                   .join("");
-                const resultText =
-                  event.message && !finalText ? event.message : finalText || event.message;
+                // The SDK result text is the canonical final answer; assembled
+                // rows are the fallback when a result carries none.
+                const resultText = event.message || assembled;
                 settle(
                   runtimeOutcomeEvents({
                     verdict: "completed",
@@ -232,24 +234,25 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
           );
         }
         signal.removeEventListener("abort", abort);
-        for await (const event of queue) yield event;
-        return;
-      } catch (error) {
-        signal.removeEventListener("abort", abort);
-        if (settled) {
-          for await (const event of queue) yield event;
-          return;
+        } catch (error) {
+          signal.removeEventListener("abort", abort);
+          if (!settled) {
+            if (signal.aborted) {
+              settle(runtimeOutcomeEvents({ verdict: "interrupted", runtimeSessionId }));
+            } else {
+              const message = error instanceof Error ? error.message : String(error);
+              settle(platformErrorEvent("claude_run_failed", message));
+            }
+          }
         }
-        if (signal.aborted) {
-          settle(runtimeOutcomeEvents({ verdict: "interrupted", runtimeSessionId }));
-          for await (const event of queue) yield event;
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        settle(platformErrorEvent("claude_run_failed", message));
-        for await (const event of queue) yield event;
-        return;
+      })();
+
+      // Drain the queue live; the pump settles and closes it.
+      for await (const event of queue) {
+        yield event;
       }
+      await pump;
+      return;
     },
   };
 }

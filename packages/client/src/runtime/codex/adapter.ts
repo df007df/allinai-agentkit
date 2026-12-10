@@ -156,7 +156,7 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
         return {
           models: [],
           complete: false,
-          ...( { error: error instanceof Error ? error.message : String(error) } ),
+          error: error instanceof Error ? error.message : String(error),
         } as ModelCatalogResult;
       } finally {
         connection.kill("model listing finished");
@@ -312,77 +312,81 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
         connection.kill("aborted");
       };
 
-      try {
-        await handshake(connection);
-        const resumeThreadId = input.sessionId;
-        const settings: Record<string, unknown> = {
-          ...(input.cwd ? { cwd: input.cwd } : {}),
-          // In-band approvals: codex asks before commands it cannot run in
-          // the workspace sandbox; every ask becomes a requestApproval pair.
-          approvalPolicy: "on-request",
-          sandboxPolicy: { mode: "workspace-write" },
-          threadSource: "user",
-          ...(input.model ? { model: input.model } : {}),
-        };
-        const opened = record(
-          (await connection.request(
-            resumeThreadId ? "thread/resume" : "thread/start",
-            resumeThreadId
-              ? { threadId: resumeThreadId, ...settings, excludeTurns: true }
-              : settings,
-            { timeoutMs: orNull(deps.requestTimeoutMs, THREAD_OPEN_TIMEOUT_MS) },
-          )) as unknown,
-        );
-        const threadId = readThreadId(opened) ?? resumeThreadId;
-        if (!threadId) {
-          throw new Error("codex app-server thread open returned no thread id");
-        }
-        openThreadId = threadId;
-        runtimeSessionId = threadId;
-        assembler.push({
-          type: "turn.open",
-          ...(readTurnId(opened) ? { turn: readTurnId(opened) } : {}),
-          at: Date.now(),
-        });
-        queue.push({
-          type: "init",
-          payload: {
-            runtimeSessionId: threadId,
-            ...(resumeThreadId ? { resumed: true } : {}),
+      // The protocol flow runs in a pump; the transport stream drains the
+      // queue concurrently so events reach the consumer live.
+      const pump = (async (): Promise<void> => {
+        try {
+          await handshake(connection);
+          const resumeThreadId = input.sessionId;
+          const settings: Record<string, unknown> = {
             ...(input.cwd ? { cwd: input.cwd } : {}),
+            // In-band approvals: codex asks before commands it cannot run in
+            // the workspace sandbox; every ask becomes a requestApproval pair.
+            approvalPolicy: "on-request",
+            sandboxPolicy: { mode: "workspace-write" },
+            threadSource: "user",
             ...(input.model ? { model: input.model } : {}),
-          },
-        });
+          };
+          const opened = record(
+            (await connection.request(
+              resumeThreadId ? "thread/resume" : "thread/start",
+              resumeThreadId
+                ? { threadId: resumeThreadId, ...settings, excludeTurns: true }
+                : settings,
+              { timeoutMs: orNull(deps.requestTimeoutMs, THREAD_OPEN_TIMEOUT_MS) },
+            )) as unknown,
+          );
+          const threadId = readThreadId(opened) ?? resumeThreadId;
+          if (!threadId) {
+            throw new Error("codex app-server thread open returned no thread id");
+          }
+          openThreadId = threadId;
+          runtimeSessionId = threadId;
+          assembler.push({
+            type: "turn.open",
+            ...(readTurnId(opened) ? { turn: readTurnId(opened) } : {}),
+            at: Date.now(),
+          });
+          queue.push({
+            type: "init",
+            payload: {
+              runtimeSessionId: threadId,
+              ...(resumeThreadId ? { resumed: true } : {}),
+              ...(input.cwd ? { cwd: input.cwd } : {}),
+              ...(input.model ? { model: input.model } : {}),
+            },
+          });
 
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
 
-        await connection.request(
-          "turn/start",
-          { threadId, input: [{ type: "text", text: input.prompt }] },
-          { timeoutMs: orNull(deps.requestTimeoutMs, TURN_START_TIMEOUT_MS) },
-        );
-
-        // From here the notification stream settles the run (turn.end,
-        // session.ended, exit). Drain the queue until it closes.
-        for await (const event of queue) {
-          yield event;
+          await connection.request(
+            "turn/start",
+            { threadId, input: [{ type: "text", text: input.prompt }] },
+            { timeoutMs: orNull(deps.requestTimeoutMs, TURN_START_TIMEOUT_MS) },
+          );
+          // From here the notification stream settles the run (turn.end,
+          // session.ended, exit).
+        } catch (error) {
+          signal.removeEventListener("abort", abort);
+          if (!settled) {
+            if (signal.aborted) {
+              settle(runtimeOutcomeEvents({ verdict: "interrupted", runtimeSessionId }));
+            } else {
+              const message = error instanceof Error ? error.message : String(error);
+              connection.kill(`run failed: ${message}`);
+              settle(platformErrorEvent("codex_run_failed", message));
+            }
+          }
         }
-        return;
-      } catch (error) {
-        signal.removeEventListener("abort", abort);
-        if (settled) return;
-        if (signal.aborted) {
-          settle(runtimeOutcomeEvents({ verdict: "interrupted", runtimeSessionId }));
-          for await (const event of queue) yield event;
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        connection.kill(`run failed: ${message}`);
-        settle(platformErrorEvent("codex_run_failed", message));
-        for await (const event of queue) yield event;
-        return;
+      })();
+
+      // Drain the queue live; the pump settles and closes it.
+      for await (const event of queue) {
+        yield event;
       }
+      await pump;
+      return;
     },
   };
 }

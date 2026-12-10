@@ -175,14 +175,17 @@ export class JournalAssembler {
       case "text.delta": {
         const streamKey = event.item ?? `stream:${event.channel}`;
         let itemId = this.streamItems.get(streamKey);
-        if (!itemId) {
+        const existing = itemId ? this.rowMap.get(itemId) : undefined;
+        if (!itemId || (existing && existing.settled)) {
+          // Anonymous streams mint a fresh message each time they (re)start;
+          // a settled row never regresses, so the next delta gets a new one.
           itemId = event.item ?? nextAnonymousId(event.channel === "assistant" ? "msg" : "think");
           this.streamItems.set(streamKey, itemId);
         }
-        const existing = this.rowMap.get(itemId);
         const turn = this.resolveTurn();
-        const text = (existing && !existing.settled && existing.body.kind === "message"
-          ? existing.body.text
+        const prior = this.rowMap.get(itemId);
+        const text = (prior && !prior.settled && prior.body.kind === "message"
+          ? prior.body.text
           : "") + event.text;
         const row = this.mintRow(itemId, turn, { kind: "message", role: event.channel === "assistant" ? "assistant" : "user", text }, event.at);
         return row.itemId;
@@ -204,8 +207,7 @@ export class JournalAssembler {
         }
         row.settled = true;
         return itemId;
-      }
-      case "request.open": {
+      }      case "request.open": {
         if (this.approvalMap.has(event.request)) return event.request;
         this.approvalMap.set(event.request, {
           request: event.request,
