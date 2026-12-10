@@ -39,16 +39,34 @@ const runInput = (overrides: Record<string, unknown> = {}) => {
   };
 };
 
+function isPendingApprovalRow(value: unknown): boolean {
+  const event = value as { type?: string; payload?: { item?: { body?: { kind?: string; state?: string } } } };
+  return (
+    event.type === "row" &&
+    event.payload?.item?.body?.kind === "approval" &&
+    event.payload.item.body.state === "pending"
+  );
+}
+
 describe("pi rpc track", () => {
   it("runs a scripted turn through the rpc record protocol", async () => {
     const adapter = createPiAdapter(stubDeps("happy"));
     const events = await collect(adapter.start(runInput(), new AbortController().signal));
 
-    assert.equal((events[0] as { type?: string })?.type, "init");
+    assert.equal((events[0] as { type?: string })?.type, "session");
     assert.deepEqual(((events[0] as { payload?: Record<string, unknown> }).payload ?? {}).runtimeSessionId, "pi-session-1");
-    const deltas = events.filter((event) => (event as { type?: string }).type === "text_delta");
-    assert.equal(deltas.length, 2);
-    assert.equal(((deltas[0] as { payload?: Record<string, unknown> }).payload ?? {}).text, "Pi ");
+    const messageRows = events.filter(
+      (event) =>
+        (event as { type?: string }).type === "row" &&
+        (event as { payload?: { item?: { body?: { kind?: string; role?: string } } } }).payload?.item?.body?.kind === "message" &&
+        (event as { payload?: { item?: { body?: { role?: string } } } }).payload?.item?.body?.role === "assistant",
+    );
+    // Two streamed revisions plus the settled close, all keyed by item id.
+    assert.equal(messageRows.length, 3);
+    assert.equal(
+      ((messageRows[0] as { payload?: { item?: { body?: { text?: string } } } }).payload?.item?.body ?? {}).text,
+      "Pi ",
+    );
     const done = events.at(-1) as { type?: string; payload?: Record<string, unknown> };
     assert.equal(done?.type, "done");
     assert.equal(((done as { payload?: Record<string, unknown> })?.payload ?? {}).text, "Pi says hi");
@@ -75,14 +93,14 @@ describe("pi rpc track", () => {
       const { value, done } = await iterator.next();
       if (done) break;
       seen.push(value);
-      if ((value as { type: string }).type === "approval_request") break;
+      if (isPendingApprovalRow(value)) break;
     }
-    const approval = seen.at(-1) as { payload: Record<string, unknown> };
-    assert.equal(approval.payload.toolName, "pi");
-    assert.equal(String(approval.payload.title), "Allow bash run?");
+    const approval = seen.at(-1) as { payload: { item: { body: Record<string, unknown> } } };
+    assert.equal(approval.payload.item.body.toolName, "pi");
+    assert.equal(String(approval.payload.item.body.title), "Allow bash run?");
 
     assert.equal(adapter.respondApproval("missing", "allow"), false);
-    assert.equal(adapter.respondApproval(String(approval.payload.requestId), "allow"), true);
+    assert.equal(adapter.respondApproval(String(approval.payload.item.body.requestId), "allow"), true);
 
     const rest: unknown[] = [];
     while (true) {
@@ -102,8 +120,8 @@ describe("pi rpc track", () => {
     while (true) {
       const { value, done } = await iterator.next();
       if (done) break;
-      if ((value as { type: string }).type === "approval_request") {
-        requestId = String((value as { payload: Record<string, unknown> }).payload.requestId);
+      if (isPendingApprovalRow(value)) {
+        requestId = String((value as { payload: { item: { body: { requestId?: string } } } }).payload.item.body.requestId);
         break;
       }
     }

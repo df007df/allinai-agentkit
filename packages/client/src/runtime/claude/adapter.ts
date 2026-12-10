@@ -50,7 +50,11 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
   // Pending in-band approvals: relay id → promise resolver.
   const pendingApprovals = new Map<
     string,
-    (decision: { decision: "allow" | "deny"; reason?: string }) => void
+    {
+      resolve: (decision: { decision: "allow" | "deny"; reason?: string }) => void;
+      /** Journals the decision onto this run's stream (request.resolved row). */
+      journal: (event: RuntimeEvent) => void;
+    }
   >();
 
   return {
@@ -62,10 +66,19 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
     },
 
     respondApproval(requestId, decision, reason) {
-      const resolve = pendingApprovals.get(requestId);
-      if (!resolve) return false;
+      const pending = pendingApprovals.get(requestId);
+      if (!pending) return false;
       pendingApprovals.delete(requestId);
-      resolve({ decision, ...(reason !== undefined ? { reason } : {}) });
+      // Journal the decision before resolving: the approval row's resolved
+      // state is the durable record, the permission result is the effect.
+      pending.journal({
+        type: "request.resolved",
+        request: requestId,
+        decision,
+        ...(reason !== undefined ? { reason } : {}),
+        at: Date.now(),
+      });
+      pending.resolve({ decision, ...(reason !== undefined ? { reason } : {}) });
       return true;
     },
 
@@ -78,8 +91,8 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
       const queue = new EventQueue<PlatformEvent>();
       const assembler = new JournalAssembler();
       const emit = (event: RuntimeEvent): void => {
-        assembler.push(event);
-        const projected = projectRuntimeEvent(event);
+        const affected = assembler.push(event);
+        const projected = projectRuntimeEvent(assembler, event, affected);
         if (projected) queue.push(projected);
       };
       let settled = false;
@@ -90,10 +103,10 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
         settled = true;
         // Withdraw unanswered approvals: deny them in the SDK so the query
         // generator unwinds cleanly, then end the stream.
-        for (const [key, resolve] of [...pendingApprovals]) {
+        for (const [key, pending] of [...pendingApprovals]) {
           if (key.startsWith(`${runId}:`)) {
             pendingApprovals.delete(key);
-            resolve({ decision: "deny", reason: "run settled before the decision arrived" });
+            pending.resolve({ decision: "deny", reason: "run settled before the decision arrived" });
           }
         }
         queue.push(event);
@@ -139,7 +152,7 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
               const requestId = `${runId}:${randomUUID()}`;
               const decision = await new Promise<{ decision: "allow" | "deny"; reason?: string }>(
                 (resolve) => {
-                  pendingApprovals.set(requestId, resolve);
+                  pendingApprovals.set(requestId, { resolve, journal: emit });
                   emit({
                     type: "request.open",
                     request: requestId,
@@ -163,20 +176,9 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
                       behavior: "deny",
                       message: decision.reason ?? "denied by operator",
                     };
-              emit({
-                type: "item.update",
-                item: `approval:${requestId}`,
-                body: {
-                  kind: "approval",
-                  title: `Allow ${toolName}?`,
-                  toolName,
-                  detail: null,
-                  state: "resolved",
-                  decision: decision.decision,
-                  ...(decision.reason ? { reason: decision.reason } : {}),
-                },
-                at: Date.now(),
-              });
+              // The decision itself was journaled by respondApproval as a
+              // request.resolved row; the settlement-withdrawal path above
+              // covers the no-decision case. Nothing else to emit here.
               return result;
             },
           },
@@ -186,7 +188,7 @@ export function createClaudeAdapter(deps: CreateClaudeAdapterDeps = {}): ClaudeA
           if (typeof message.session_id === "string" && !runtimeSessionId) {
             runtimeSessionId = message.session_id;
             queue.push({
-              type: "init",
+              type: "session",
               payload: {
                 runtimeSessionId,
                 ...(input.sessionId ? { resumed: true } : {}),

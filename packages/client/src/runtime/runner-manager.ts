@@ -184,7 +184,8 @@ export function platformChildEnv(proxyUrl?: string): NodeJS.ProcessEnv {
  * Runs platform adapters in the daemon process: one execution resolves its
  * adapter by `input.platform` and drains the adapter's event stream through
  * the watchdog model. Tool approvals are in-band: the adapter emits an
- * `approval_request` event, the run parks (stall/total watchdogs suspend),
+ * `row` event carrying a pending approval, the run parks (stall/total
+ * watchdogs suspend),
  * and `respondToolApproval` routes the human decision back into the
  * adapter's protocol reply path.
  */
@@ -404,24 +405,27 @@ export class InProcessRunnerManager implements RunnerManager {
       this.clearScheduledTimeout(active.firstEventTimeout);
     }
 
-    if (event.type === "approval_request") {
-      // Park: suspend stall/total, arm the approval ceiling. The request
-      // still rides the stream so the supervisor can surface it.
-      active.pendingApprovals.add(event.payload.requestId);
-      active.events.push(event);
-      if (active.approvalTimeout === null && this.approvalTimeoutMs !== null) {
-        const timer = this.scheduleTimeout(() => {
-          this.reportFailure(
-            active,
-            "approval_timeout",
-            `Tool approval ${event.payload.requestId} was not answered within ${this.approvalTimeoutMs}ms`,
-          );
-        }, this.approvalTimeoutMs);
-        unrefTimer(timer);
-        active.approvalTimeout = timer;
+    if (event.type === "row") {
+      const body = event.payload.item.body;
+      if (body.kind === "approval" && body.state === "pending") {
+        // Park: suspend stall/total, arm the approval ceiling. The row still
+        // rides the stream so the supervisor can surface it.
+        active.pendingApprovals.add(body.requestId);
+        active.events.push(event);
+        if (active.approvalTimeout === null && this.approvalTimeoutMs !== null) {
+          const timer = this.scheduleTimeout(() => {
+            this.reportFailure(
+              active,
+              "approval_timeout",
+              `Tool approval ${body.requestId} was not answered within ${this.approvalTimeoutMs}ms`,
+            );
+          }, this.approvalTimeoutMs);
+          unrefTimer(timer);
+          active.approvalTimeout = timer;
+        }
+        // Every arriving event still proves liveness for first-event purposes.
+        return;
       }
-      // Every arriving event still proves liveness for first-event purposes.
-      return;
     }
 
     if (event.type === "done" || event.type === "error") {

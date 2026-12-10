@@ -35,25 +35,25 @@ describe("agent-client protocol export boundary", () => {
     assert.deepEqual(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
       }),
       {
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
       },
     );
     assert.deepEqual(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
         name: "MacBook Pro",
       }),
       {
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
         name: "MacBook Pro",
       },
@@ -62,20 +62,20 @@ describe("agent-client protocol export boundary", () => {
     assert.deepEqual(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
         name: "  ",
       }),
       {
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
       },
     );
     assert.equal(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 3,
         clientId: "client-1",
         nickname: "nope",
       }),
@@ -133,16 +133,16 @@ describe("agent-client protocol export boundary", () => {
         executionId: "execution-1",
         eventSeq: 4,
         type: "progress",
-        eventType: "tool",
-        payload: { item: { id: "item_1", type: "command_execution" } },
+        eventType: "row",
+        payload: { item: { itemId: "item_1", turn: "turn-1", revision: 1, observedAt: 0, body: { kind: "tool-call", name: "bash", state: "completed" } } },
         occurredAt: "2026-09-23T22:41:50.102Z",
       }),
       {
         executionId: "execution-1",
         eventSeq: 4,
         type: "progress",
-        eventType: "tool",
-        payload: { item: { id: "item_1", type: "command_execution" } },
+        eventType: "row",
+        payload: { item: { itemId: "item_1", turn: "turn-1", revision: 1, observedAt: 0, body: { kind: "tool-call", name: "bash", state: "completed" } } },
         occurredAt: "2026-09-23T22:41:50.102Z",
       },
     );

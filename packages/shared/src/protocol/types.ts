@@ -57,18 +57,16 @@ export const CLIENT_EVENT_TYPES = [
 export type ClientEventType = (typeof CLIENT_EVENT_TYPES)[number];
 
 /**
- * Content dimension of a progress event: what the runtime actually did.
+ * Content of a progress event: what the runtime actually did. Orca-aligned:
+ * content is an item-keyed journal snapshot row (`row`); `usage`, `activity`
+ * and `session` are additive ephemerals that never create journal rows.
  * Orthogonal to the lifecycle `type`; terminal lifecycle events omit it.
  */
 export const CLIENT_EVENT_CONTENT_TYPES = [
-  "init",
-  "text_delta",
-  "thinking_delta",
-  "tool",
-  "approval_request",
+  "row",
   "usage",
   "activity",
-  "provider.frame",
+  "session",
 ] as const;
 
 export type ClientEventContentType =

@@ -32,7 +32,7 @@ const principal: Principal = { owner: "alice", secret: "never-on-wire" };
 const otherPrincipal: Principal = { owner: "bob", secret: "other-secret" };
 const hello = {
   type: "client.hello",
-  protocolVersion: 2,
+  protocolVersion: 3,
   clientId: "client-1",
 };
 const command = (id: string): ClientCommand => ({

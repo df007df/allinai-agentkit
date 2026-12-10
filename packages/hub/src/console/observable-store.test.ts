@@ -9,7 +9,7 @@ const registration = (
 ): HubClientRegistration<string> => ({
   principal: "demo-user",
   clientId,
-  protocolVersion: 2,
+  protocolVersion: 3,
 });
 
 describe("observable store", () => {

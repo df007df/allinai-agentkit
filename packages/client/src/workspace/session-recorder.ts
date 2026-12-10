@@ -107,8 +107,9 @@ export class SessionRecorder {
 
   /**
    * Passes every runner event through untouched while mirroring a normalized
-   * record into events.jsonl. Deltas and bounded provider frames are
-   * skipped: the session record is a state timeline, not a transcript.
+   * record into events.jsonl. Unsettled message rows are skipped: the session
+   * record is a state timeline, not a streaming transcript — a message lands
+   * once, at its settled revision.
    */
   private tee(
     executionId: string,
@@ -118,23 +119,24 @@ export class SessionRecorder {
     async function* filtered(): AsyncGenerator<PlatformEvent> {
       for await (const event of events) {
         if (
-          event.type !== "text_delta" &&
-          event.type !== "thinking_delta" &&
-          event.type !== "provider.frame"
+          event.type === "row" &&
+          event.payload.item.body.kind === "message" &&
+          !event.payload.item.settled
         ) {
-          recorder.record({
-            executionId,
-            eventSeq: 0,
-            type:
-              event.type === "error"
-                ? "failed"
-                : event.type === "done"
-                  ? "done"
-                  : "progress",
-            occurredAt: new Date().toISOString(),
-            payload: event.payload,
-          });
+          continue;
         }
+        recorder.record({
+          executionId,
+          eventSeq: 0,
+          type:
+            event.type === "error"
+              ? "failed"
+              : event.type === "done"
+                ? "done"
+                : "progress",
+          occurredAt: new Date().toISOString(),
+          payload: event.payload,
+        });
         yield event;
       }
     }

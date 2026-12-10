@@ -126,7 +126,7 @@ describe("client wire protocol", () => {
   it("accepts only a current-version client hello", () => {
     assert.deepEqual(encodeClientHello("client-a"), {
       type: "client.hello",
-      protocolVersion: 2,
+      protocolVersion: 3,
       clientId: "client-a",
     });
     assert.equal(

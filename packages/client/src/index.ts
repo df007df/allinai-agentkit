@@ -156,7 +156,6 @@ export {
   type AgentCapabilities,
   type AgentDefinition,
   type AgentSessionModelOption,
-  type ApprovalRequestPayload,
   type BoundedPayload,
   type CodexAdapter,
   type ClaudeAdapter,
@@ -170,6 +169,7 @@ export {
   type PlatformAdapterLookup,
   type PlatformAdapterRegistry,
   type PlatformEvent,
+  type WireJournalRow,
   type PlatformId,
   type PlatformProbe,
   type PlatformRunInput,
@@ -179,6 +179,5 @@ export {
   type PiAdapter,
   type PiAdapterRunInput,
   type RegisteredPlatformAdapter,
-  type ToolEventPayload,
   type ZCodeAdapter,
 } from "./runtime/index.js";

@@ -135,8 +135,11 @@ describe("session recorder", () => {
     dir = mkdtempSync(path.join(tmpdir(), "allinai-recorder-"));
     const sessionDir = path.join(dir, "sessions", "exec-1");
     const fake = fakeRunner([
-      { type: "init", payload: { runtimeSessionId: "s1" } },
-      { type: "text_delta", payload: { text: "skip me" } },
+      { type: "session", payload: { runtimeSessionId: "s1" } },
+      // An unsettled message row: the recorder mirrors a state timeline, so
+      // the streaming revision is skipped and only the settled row lands.
+      { type: "row", payload: { item: { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "streaming…" } } } },
+      { type: "row", payload: { item: { itemId: "msg-1", turn: "t1", revision: 2, observedAt: 0, settled: true, body: { kind: "message", role: "assistant", text: "settled" } } } },
       { type: "done", payload: { sessionId: "s1" } },
     ]);
     const recorder = new SessionRecorder();
@@ -156,10 +159,11 @@ describe("session recorder", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { type: string });
-    // init mirrors as a progress frame; deltas are skipped; done is terminal.
+    // session mirrors as a progress frame; unsettled message revisions are
+    // skipped; done is terminal.
     assert.deepEqual(
       events.map((event) => event.type),
-      ["progress", "done"],
+      ["progress", "progress", "done"],
     );
     const summary = JSON.parse(
       readFileSync(path.join(sessionDir, "session.json"), "utf8"),

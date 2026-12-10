@@ -1244,52 +1244,27 @@ export class ClientSupervisor {
   ): Promise<void> {
     try {
       for await (const event of events) {
-        if (
-          event.type === "init" ||
-          event.type === "text_delta" ||
-          event.type === "thinking_delta" ||
-          event.type === "tool"
-        ) {
-          if (event.type === "init" || event.type === "tool") {
-            logExecution("debug", `runner_${event.type}`, executionId, {
+        if (event.type === "row" || event.type === "session" || event.type === "usage" || event.type === "activity") {
+          if (event.type === "session") {
+            logExecution("debug", "runner_session", executionId, {
               payload: event.payload,
             });
+          }
+          if (event.type === "row") {
+            const body = event.payload.item.body;
+            if (body.kind === "approval" && body.state === "pending") {
+              // In-band approval: surfaces to the console as a row carrying
+              // the pending approval and parks the run until
+              // respondToolApproval relays a decision.
+              logExecution("info", "runner_approval_request", executionId, {
+                requestId: body.requestId,
+                toolName: body.toolName,
+              });
+            }
           }
           this.appendProgressIfRunning(executionId, event as PlatformEvent & {
             type: ClientEventContentType;
           });
-          continue;
-        }
-        if (event.type === "approval_request") {
-          // In-band approval: surfaces to the console as a progress event
-          // carrying `toolApproval` (the hub's existing observation shape)
-          // and parks the run until respondToolApproval relays a decision.
-          logExecution("info", "runner_approval_request", executionId, {
-            requestId: event.payload.requestId,
-            toolName: event.payload.toolName,
-          });
-          this.appendProgressIfRunning(executionId, {
-            type: "approval_request",
-            payload: {
-              toolApproval: {
-                requestId: event.payload.requestId,
-                toolName: event.payload.toolName,
-                toolInput: event.payload.toolInput ?? {},
-              },
-            },
-          } as unknown as PlatformEvent & { type: ClientEventContentType });
-          continue;
-        }
-        if (event.type === "usage" || event.type === "activity") {
-          this.appendProgressIfRunning(executionId, event as PlatformEvent & {
-            type: ClientEventContentType;
-          });
-          continue;
-        }
-        // Bounded provider frames are the lossless-but-capped fallback for
-        // vendor traffic with no precise counterpart. They stay out of the
-        // durable outbox and the Hub by default and are never terminal.
-        if (event.type === "provider.frame") {
           continue;
         }
         if (event.type === "done") {

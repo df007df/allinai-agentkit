@@ -15,7 +15,7 @@ test("Hub and Client expose independently usable public APIs", async () => {
 test("the two packages encode and decode the same protocol", async () => {
   const hub = await import("@allin-ai/agentkit-hub/protocol");
   const client = await import("@allin-ai/agentkit-client/protocol");
-  const hello = { type: "client.hello", clientId: "split-client", protocolVersion: 2 };
+  const hello = { type: "client.hello", clientId: "split-client", protocolVersion: 3 };
   assert.deepEqual(hub.parseClientHello(client.encodeClientHello("split-client")), hello);
   assert.equal(hub.AGENT_CLIENT_PROTOCOL_VERSION, client.AGENT_CLIENT_PROTOCOL_VERSION);
 });

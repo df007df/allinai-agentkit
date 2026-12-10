@@ -43,14 +43,28 @@ const runInput = (overrides: Record<string, unknown> = {}) => {
   };
 };
 
+function pendingApprovalRequest(value: unknown): string {
+  const body = (value as { payload: { item: { body: { requestId?: string } } } }).payload.item.body;
+  return String(body.requestId);
+}
+
+function isPendingApprovalRow(value: unknown): boolean {
+  const event = value as { type?: string; payload?: { item?: { body?: { kind?: string; state?: string } } } };
+  return (
+    event.type === "row" &&
+    event.payload?.item?.body?.kind === "approval" &&
+    event.payload.item.body.state === "pending"
+  );
+}
+
 describe("codex app-server track", () => {
   it("runs a scripted turn end to end through the JSON-RPC dialect", async () => {
     const adapter = createCodexAdapter(stubDeps("happy"));
     const events = await collect(adapter.start(runInput(), new AbortController().signal));
 
-    assert.equal((events[0] as { type?: string })?.type, "init");
+    assert.equal((events[0] as { type?: string })?.type, "session");
     assert.deepEqual(((events[0] as { payload?: Record<string, unknown> }).payload ?? {}).runtimeSessionId, "thread-1");
-    assert.equal(events.filter((event) => (event as { type?: string }).type === "text_delta").length, 2);
+    assert.equal(events.filter((event) => (event as { type?: string }).type === "row").length >= 2, true);
     const usage = events.find((event) => (event as { type?: string }).type === "usage");
     assert.deepEqual((usage as { payload?: Record<string, unknown> })?.payload, { inputTokens: 10, outputTokens: 2 });
     const done = events.at(-1) as { type?: string; payload?: Record<string, unknown> };
@@ -64,7 +78,7 @@ describe("codex app-server track", () => {
       adapter.start(runInput({ sessionId: "thread-9" }), new AbortController().signal),
     );
     const init = events[0] as { type?: string; payload?: Record<string, unknown> };
-    assert.equal(init?.type, "init");
+    assert.equal(init?.type, "session");
     assert.equal((init?.payload as Record<string, unknown>).runtimeSessionId, "thread-9");
     assert.equal(((init as { payload?: Record<string, unknown> }).payload ?? {}).resumed, true);
     assert.equal((events.at(-1) as { type?: string })?.type, "done");
@@ -80,15 +94,15 @@ describe("codex app-server track", () => {
       const { value, done } = await iterator.next();
       if (done) break;
       seen.push(value);
-      if ((value as { type: string }).type === "approval_request") break;
+      if (isPendingApprovalRow(value)) break;
     }
-    const approval = seen.at(-1) as { payload: Record<string, unknown> };
-    assert.equal(approval.payload.toolName, "command_execution");
-    assert.match(String(approval.payload.toolInput), /rm -rf \/tmp\/x/);
+    const approval = seen.at(-1) as { payload: { item: { body: Record<string, unknown> } } };
+    assert.equal(approval.payload.item.body.toolName, "command_execution");
+    assert.match(JSON.stringify(approval.payload.item.body.input ?? approval.payload.item.body.detail), /rm -rf \/tmp\/x/);
 
     // The run is parked: answer through the adapter's relay surface.
     assert.equal(adapter.respondApproval("unknown-id", "allow"), false);
-    assert.equal(adapter.respondApproval(String(approval.payload.requestId), "allow", "go ahead"), true);
+    assert.equal(adapter.respondApproval(String(approval.payload.item.body.requestId), "allow", "go ahead"), true);
 
     const rest: unknown[] = [];
     while (true) {
@@ -107,8 +121,8 @@ describe("codex app-server track", () => {
     while (true) {
       const { value, done } = await iterator.next();
       if (done) break;
-      if ((value as { type: string }).type === "approval_request") {
-        requestId = String((value as { payload: Record<string, unknown> }).payload.requestId);
+      if (isPendingApprovalRow(value)) {
+        requestId = String(pendingApprovalRequest(value));
         break;
       }
     }

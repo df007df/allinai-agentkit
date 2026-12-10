@@ -71,14 +71,10 @@ export type ConsoleSnapshotFrame = {
 };
 
 const CONTENT_BADGE_LABELS: Record<string, string> = {
-  init: "init",
-  text_delta: "text",
-  thinking_delta: "thinking",
-  tool: "tool",
-  approval_request: "approval",
+  row: "row",
   usage: "usage",
   activity: "activity",
-  "provider.frame": "frame",
+  session: "session",
 };
 
 /** Badge label for a timeline event: "progress·tool" reads at a glance. */

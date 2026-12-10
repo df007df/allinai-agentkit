@@ -1,5 +1,5 @@
 import type { AgentSessionModelOption, ModelCatalogResult } from "./contract/agent-definition.js";
-import type { BoundedPayload } from "./contract/bounded-payload.js";
+import type { JournalItemBody } from "./contract/events.js";
 
 /** The supported local execution platforms. */
 export const PLATFORM_IDS = ["codex", "claude", "pi", "zcode"] as const;
@@ -30,39 +30,31 @@ export type PlatformRunInput = {
   pluginDirs?: string[];
 };
 
-/** Tool call progress on the transport stream. */
-export type ToolEventPayload = {
-  toolName: string;
-  callId?: string;
-  state: "running" | "completed" | "failed";
-  toolInput?: unknown;
-  output?: BoundedPayload;
-  exitCode?: number | null;
-};
-
 /**
- * An in-band approval request. The human decision arrives later through
- * `RunnerManager.respondToolApproval` keyed by `requestId`; the adapter
- * owns the protocol reply. Nothing here decides on its own.
+ * A journal snapshot row on the transport stream: item-keyed, full snapshot
+ * body, revisioned — the same convergence Orca applies above its journal
+ * (batch items are "current reduced states, not deltas"). `settled` is
+ * additive and true only on terminal revisions.
  */
-export type ApprovalRequestPayload = {
-  requestId: string;
-  toolName: string;
-  toolInput?: unknown;
-  title?: string;
-  detail?: string | null;
+export type WireJournalRow = {
+  itemId: string;
+  turn: string;
+  revision: number;
+  observedAt: number;
+  settled?: true;
+  body: JournalItemBody;
 };
 
 /**
- * The normalized transport event stream, a discriminated union. Every
- * adapter emits the same vocabulary; dialect specifics stay inside the
- * track translator. `provider.frame` is the bounded fallback for vendor
- * traffic with no precise counterpart — head + digest, never a raw
- * passthrough.
+ * The normalized transport event stream, a discriminated union. Content is
+ * item-keyed snapshot rows plus additive ephemerals (usage/activity) and the
+ * session descriptor; dialect specifics stay inside the track translator.
  */
 export type PlatformEvent =
+  | { type: "row"; payload: { item: WireJournalRow } }
   | {
-      type: "init";
+      /** Additive session descriptor (Orca rides providerSession metadata the same way). */
+      type: "session";
       payload: {
         runtimeSessionId: string;
         resumed?: boolean;
@@ -70,17 +62,8 @@ export type PlatformEvent =
         model?: string;
       };
     }
-  | { type: "text_delta"; payload: { text: string } }
-  | { type: "thinking_delta"; payload: { text: string } }
-  | { type: "tool"; payload: ToolEventPayload }
-  /** An in-band approval request; the run parks until the decision lands. */
-  | { type: "approval_request"; payload: ApprovalRequestPayload }
   | { type: "usage"; payload: { inputTokens: number; outputTokens: number } }
   | { type: "activity"; payload: { text: string } }
-  | {
-      type: "provider.frame";
-      payload: { frameKind: string } & BoundedPayload;
-    }
   | { type: "done"; payload?: { text?: string; runtimeSessionId?: string } & Record<string, unknown> }
   | { type: "error"; payload: { reason: string; message: string } & Record<string, unknown> };
 

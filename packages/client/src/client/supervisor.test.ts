@@ -761,7 +761,7 @@ describe("ClientSupervisor", () => {
     await supervisor.start();
 
     await transport.deliver(agentRun());
-    runner.emit("e1", { type: "text_delta", payload: { text: "hello" } });
+    runner.emit("e1", { type: "row", payload: { item: { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "hello" } } } });
     runner.emit("e1", { type: "done", payload: { sessionId: "s1" } });
 
     await eventually(() => {
@@ -772,8 +772,10 @@ describe("ClientSupervisor", () => {
     });
     assert.deepEqual(store.getExecution("e1")?.state, "done");
     const progress = store.listUnackedEvents("e1")[2];
-    assert.deepEqual(progress?.eventType, "text_delta");
-    assert.deepEqual(progress?.payload, { text: "hello" });
+    assert.deepEqual(progress?.eventType, "row");
+    assert.deepEqual(progress?.payload, {
+      item: { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "hello" } },
+    });
   });
 
   it("maps a runner stream error to one durable failed terminal state", async () => {

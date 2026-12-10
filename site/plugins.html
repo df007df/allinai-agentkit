@@ -182,7 +182,7 @@
           <details class="doc-details">
             <summary>各轨审批通道与默认行为参考</summary>
             <pre class="code-block"><code>平台准备执行受控操作（命令 / 文件修改 / 工具调用）
-  → 协议内审批请求（带请求 ID）上抛 approval_request
+  → 协议内审批请求（带请求 ID）上抛为 approval 审批行
   → Console 弹卡，人工 allow / deny
   → 决定经 respond_tool_approval 回到 owning adapter
   → adapter 按协议回给等待中的请求；挂起期间看门狗让位</code></pre>

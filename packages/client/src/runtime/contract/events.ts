@@ -40,8 +40,12 @@ export type JournalDiffBody = {
 
 export type JournalApprovalBody = {
   kind: "approval";
+  /** The protocol request id a decision answers; rows stay self-identifying on replay. */
+  requestId: string;
   title: string;
   toolName?: string;
+  /** Tool input snapshot for the deciding human, bounded like any payload. */
+  input?: unknown;
   detail: string | null;
   /** In-band approval lifecycle: pending until answered or withdrawn. */
   state: "pending" | "resolved" | "withdrawn";
@@ -134,6 +138,14 @@ export type RuntimeEvent =
   | { type: "request.open"; request: string; body: ApprovalRequestBody; at: number }
   /** Withdraws only unanswered requests. */
   | { type: "request.withdrawn"; request: string; at: number }
+  /** The human's decision landed; journals the approval row's outcome. */
+  | {
+      type: "request.resolved";
+      request: string;
+      decision: "allow" | "deny";
+      reason?: string;
+      at: number;
+    }
   | {
       type: "context.usage";
       inputTokens: number;
@@ -161,6 +173,7 @@ export const RUNTIME_EVENT_TYPES = [
   "text.close",
   "request.open",
   "request.withdrawn",
+  "request.resolved",
   "context.usage",
   "activity",
   "provider.frame",

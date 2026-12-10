@@ -176,22 +176,25 @@ export class ObservableStore<Principal> implements HubStore<Principal> {
         });
         continue;
       }
-      const approval = event.payload?.toolApproval as
-        | ToolApprovalObservation
-        | undefined;
-      if (event.type === "progress" && approval) {
+      // In-band approvals arrive as item-keyed approval rows: the pending
+      // row body carries requestId/toolName/input for the deciding human.
+      const body =
+        event.type === "progress" && event.eventType === "row"
+          ? (event.payload?.item as { body?: Record<string, unknown> } | undefined)?.body
+          : undefined;
+      if (event.type === "progress" && body && body.kind === "approval" && body.state === "pending") {
         this.notify({
           kind: "tool_approval.requested",
           clientId: input.clientId,
           approval: {
             executionId: event.executionId,
-            requestId: String(approval.requestId),
-            toolName: String(approval.toolName),
+            requestId: String(body.requestId),
+            toolName: String(body.toolName ?? "unknown"),
             toolInput:
-              approval.toolInput &&
-              typeof approval.toolInput === "object" &&
-              !Array.isArray(approval.toolInput)
-                ? (approval.toolInput as Record<string, unknown>)
+              body.input &&
+              typeof body.input === "object" &&
+              !Array.isArray(body.input)
+                ? (body.input as Record<string, unknown>)
                 : {},
           },
           at: Date.now(),

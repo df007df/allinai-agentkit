@@ -53,12 +53,11 @@ export {
   PLATFORM_IDS,
   type PlatformAdapter,
   type PlatformEvent,
+  type WireJournalRow,
   type PlatformId,
   type PlatformProbe,
   type PlatformRunInput,
   type RunnerManager,
-  type ToolEventPayload,
-  type ApprovalRequestPayload,
 } from "./types.js";
 export {
   createRunnerManager,

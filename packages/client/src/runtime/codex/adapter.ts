@@ -86,6 +86,8 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
       connection: AppServerConnection;
       protocolId: number | string;
       reply: (decision: "allow" | "deny") => { decision: "accept" | "decline" };
+      /** Journals the decision onto this run's stream (request.resolved row). */
+      journal: (event: RuntimeEvent) => void;
     }
   >();
 
@@ -168,10 +170,16 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
       const pending = pendingApprovals.get(requestId);
       if (!pending) return false;
       pendingApprovals.delete(requestId);
+      // Journal the decision before the protocol reply: the approval row's
+      // resolved state is the durable record, the reply is the effect.
+      pending.journal({
+        type: "request.resolved",
+        request: requestId,
+        decision,
+        ...(reason !== undefined ? { reason } : {}),
+        at: Date.now(),
+      });
       pending.connection.respond(pending.protocolId, pending.reply(decision));
-      // A decline may carry the human's reason; the protocol reply has no
-      // field for it, so it only annotates the journal row via the caller.
-      void reason;
       return true;
     },
 
@@ -184,8 +192,8 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
       const queue = new EventQueue<PlatformEvent>();
       const assembler = new JournalAssembler();
       const emit = (event: RuntimeEvent): void => {
-        assembler.push(event);
-        const projected = projectRuntimeEvent(event);
+        const affected = assembler.push(event);
+        const projected = projectRuntimeEvent(assembler, event, affected);
         if (projected) queue.push(projected);
       };
       let settled = false;
@@ -288,6 +296,7 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
           connection,
           protocolId: approval.requestId,
           reply: approval.replyFor,
+          journal: emit,
         });
         emit({
           type: "request.open",
@@ -348,7 +357,7 @@ export function createCodexAdapter(deps: CreateCodexAdapterDeps = {}): CodexAdap
             at: Date.now(),
           });
           queue.push({
-            type: "init",
+            type: "session",
             payload: {
               runtimeSessionId: threadId,
               ...(resumeThreadId ? { resumed: true } : {}),

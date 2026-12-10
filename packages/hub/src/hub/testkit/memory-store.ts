@@ -276,7 +276,7 @@ export class MemoryHubStore<Principal> implements HubStore<Principal> {
       clientId,
       connectionKey: `memory:${this.nextConnectionKey++}:${clientId}`,
       principal,
-      protocolVersion: 2,
+      protocolVersion: 3,
       lastSeen: Date.now(),
     };
     this.clients.set(clientId, client);

@@ -98,9 +98,40 @@ describe("JournalAssembler", () => {
     assert.equal(snap.approvals.length, 1);
     assert.equal(snap.approvals[0]?.state, "pending");
     assert.equal(snap.approvals[0]?.turn, "t1");
+    // The approval is also an item-keyed journal row, pending and unsettled.
+    const pendingRow = snap.rows.find((row) => row.itemId === "r1");
+    assert.equal(pendingRow?.body.kind, "approval");
+    if (pendingRow?.body.kind !== "approval") throw new Error("unreachable");
+    assert.equal(pendingRow.body.requestId, "r1");
+    assert.equal(pendingRow.body.state, "pending");
+    assert.equal(pendingRow.settled, false);
     assembler.push(ev({ type: "request.withdrawn", request: "r1" }));
     snap = assembler.snapshot();
     assert.equal(snap.approvals[0]?.state, "withdrawn");
+    const withdrawnRow = snap.rows.find((row) => row.itemId === "r1");
+    if (withdrawnRow?.body.kind !== "approval") throw new Error("unreachable");
+    assert.equal(withdrawnRow.body.state, "withdrawn");
+    assert.equal(withdrawnRow.settled, true);
+  });
+
+  it("a decision lands as request.resolved and settles the approval row with its outcome", () => {
+    const assembler = new JournalAssembler();
+    assembler.push(ev({ type: "turn.open", turn: "t1" }));
+    assembler.push(
+      ev({ type: "request.open", request: "r1", body: { title: "Allow rm?", toolName: "bash" } }),
+    );
+    assembler.push(
+      ev({ type: "request.resolved", request: "r1", decision: "deny", reason: "too dangerous" }),
+    );
+    const snap = assembler.snapshot();
+    assert.equal(snap.approvals[0]?.state, "resolved");
+    assert.equal(snap.approvals[0]?.decision, "deny");
+    const row = snap.rows.find((entry) => entry.itemId === "r1");
+    if (row?.body.kind !== "approval") throw new Error("unreachable");
+    assert.equal(row.body.state, "resolved");
+    assert.equal(row.body.decision, "deny");
+    assert.equal(row.body.reason, "too dangerous");
+    assert.equal(row.settled, true);
   });
 
   it("provider frames land in bounded rows and the first session end wins", () => {

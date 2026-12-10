@@ -90,7 +90,7 @@ describe("WsClientTransport", () => {
     assert.match(sockets[0]!.url, /token=test-token/);
     assert.deepEqual(
       sockets[0]!.sent.map((text) => JSON.parse(text)),
-      [{ type: "client.hello", protocolVersion: 2, clientId: "client-a" }],
+      [{ type: "client.hello", protocolVersion: 3, clientId: "client-a" }],
     );
     assert.equal(connected, 1);
 

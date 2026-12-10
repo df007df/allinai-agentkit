@@ -22,6 +22,15 @@ async function collect(iterable: AsyncIterable<unknown>): Promise<unknown[]> {
   return values;
 }
 
+function isPendingApprovalRow(value: unknown): boolean {
+  const event = value as { type?: string; payload?: { item?: { body?: { kind?: string; state?: string } } } };
+  return (
+    event.type === "row" &&
+    event.payload?.item?.body?.kind === "approval" &&
+    event.payload.item.body.state === "pending"
+  );
+}
+
 describe("claude agent-sdk track", () => {
   it("runs a scripted SDK session end to end", async () => {
     const { transport } = parkedTransport(async function* (options) {
@@ -43,7 +52,7 @@ describe("claude agent-sdk track", () => {
       adapter.start({ platform: "claude", prompt: "Do the thing" }, new AbortController().signal),
     );
 
-    assert.equal((events[0] as { type?: string })?.type, "init");
+    assert.equal((events[0] as { type?: string })?.type, "session");
     assert.deepEqual(((events[0] as { payload?: Record<string, unknown> }).payload ?? {}).runtimeSessionId, "claude-sess-1");
     assert.equal(events.some((event) => (event as { type: string }).type === "usage"), true);
     const done = events.at(-1) as { type?: string; payload?: Record<string, unknown> };
@@ -108,14 +117,14 @@ describe("claude agent-sdk track", () => {
       const { value, done } = await iterator.next();
       if (done) break;
       seen.push(value);
-      if ((value as { type: string }).type === "approval_request") break;
+      if (isPendingApprovalRow(value)) break;
     }
-    const approval = seen.at(-1) as { payload: Record<string, unknown> };
-    assert.equal(approval.payload.toolName, "bash");
-    assert.match(JSON.stringify(approval.payload.toolInput), /rm -rf \/tmp\/x/);
+    const approval = seen.at(-1) as { payload: { item: { body: Record<string, unknown> } } };
+    assert.equal(approval.payload.item.body.toolName, "bash");
+    assert.match(JSON.stringify(approval.payload.item.body.input), /rm -rf \/tmp\/x/);
 
     assert.equal(adapter.respondApproval("missing", "allow"), false);
-    assert.equal(adapter.respondApproval(String(approval.payload.requestId), "allow", "go"), true);
+    assert.equal(adapter.respondApproval(String(approval.payload.item.body.requestId), "allow", "go"), true);
 
     const rest = await collect(stream);
     const done = rest.at(-1) as { type: string; payload?: Record<string, unknown> };
@@ -146,8 +155,8 @@ describe("claude agent-sdk track", () => {
     while (true) {
       const { value, done } = await iterator.next();
       if (done) break;
-      if ((value as { type: string }).type === "approval_request") {
-        requestId = String((value as { payload: Record<string, unknown> }).payload.requestId);
+      if (isPendingApprovalRow(value)) {
+        requestId = String((value as { payload: { item: { body: { requestId?: string } } } }).payload.item.body.requestId);
         break;
       }
     }

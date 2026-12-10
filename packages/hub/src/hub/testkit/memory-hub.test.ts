@@ -41,7 +41,7 @@ describe("test-only memory hub", () => {
       first.send(
         JSON.stringify({
           type: "client.hello",
-          protocolVersion: 2,
+          protocolVersion: 3,
           clientId: "client-1",
         }),
       );
@@ -69,7 +69,7 @@ describe("test-only memory hub", () => {
       second.send(
         JSON.stringify({
           type: "client.hello",
-          protocolVersion: 2,
+          protocolVersion: 3,
           clientId: "client-1",
         }),
       );
@@ -148,7 +148,7 @@ describe("test-only memory hub", () => {
       await hub.store.registerClient({
         principal: "test-token",
         clientId: "c1",
-        protocolVersion: 2,
+        protocolVersion: 3,
       });
       const report = {
         type: "inventory.report" as const,

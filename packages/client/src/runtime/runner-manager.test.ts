@@ -248,15 +248,15 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s1" } });
-    adapter.emit({ type: "text_delta", payload: { text: "hello" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s1" } });
+    adapter.emit({ type: "row", payload: { item: { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "hello" } } } });
     adapter.emit({ type: "error", payload: { reason: "adapter_failed", message: "adapter failed" } });
 
     const events = await collect(stream);
 
     assert.deepEqual(
       events.map((event) => event.type),
-      ["init", "text_delta", "error"],
+      ["session", "row", "error"],
     );
     assert.equal(manager.isHealthy(), true);
     assert.equal(manager.hasActiveExecution("e1"), false);
@@ -292,13 +292,13 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s-init" } });
     adapter.end();
 
     const events = await collect(stream);
     assert.deepEqual(
       events.map((event) => event.type),
-      ["init", "error"],
+      ["session", "error"],
     );
     assert.match(
       String((events.at(-1)?.payload as Record<string, unknown>)?.["reason"]),
@@ -314,14 +314,14 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s-init" } });
     // Events keep arriving just inside the stall window: no stall failure.
     // Each emit wakes drain on a microtask; tick first so the manager has
     // actually processed the event (and restarted the stall clock) before
     // firing the fake clock.
     for (let n = 1; n <= 3; n += 1) {
       await tick();
-      adapter.emit({ type: "tool", payload: { toolName: "bash", state: "running" } });
+      adapter.emit({ type: "row", payload: { item: { itemId: "it-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "tool-call", name: "bash", state: "running" } } } });
       await tick();
       timers.run(49);
     }
@@ -330,7 +330,7 @@ describe("InProcessRunnerManager", () => {
     const events = await collect(stream);
     assert.deepEqual(
       events.map((event) => event.type),
-      ["init", "tool", "tool", "tool", "error"],
+      ["session", "row", "row", "row", "error"],
     );
     const totalEvent = events.at(-1);
     assert.equal((totalEvent?.payload as Record<string, unknown>)?.["phase"], "total");
@@ -362,14 +362,14 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s-init" } });
     await tick(); // let drain process init and disarm the first-event timer
     timers.run(10); // would be the first-event deadline
     adapter.emit({ type: "done", payload: {} });
     const events = await collect(stream);
     assert.deepEqual(
       events.map((event) => event.type),
-      ["init", "done"],
+      ["session", "done"],
     );
   });
 
@@ -381,14 +381,14 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("claude"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s-init" } });
     await tick(); // let drain process init before arming the fake clock
     timers.run(50);
     const events = await collect(stream);
 
     assert.deepEqual(
       events.map((event) => event.type),
-      ["init", "error"],
+      ["session", "error"],
     );
     assert.equal((events.at(-1)?.payload as Record<string, unknown>)?.["phase"], "stall");
   });
@@ -515,12 +515,9 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s1" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s1" } });
     await tick();
-    adapter.emit({
-      type: "approval_request",
-      payload: { requestId: "req-1", toolName: "bash", toolInput: { command: "rm -rf /" } },
-    });
+    adapter.emit({ type: "row", payload: { item: { itemId: "req-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "approval", requestId: "req-1", title: "Allow bash?", toolName: "bash", input: { command: "rm -rf /" }, detail: null, state: "pending" } } } });
     await tick();
     assert.equal(manager.ownerOfToolApproval("req-1"), "e1");
     assert.equal(manager.ownerOfToolApproval("req-unknown"), null);
@@ -544,10 +541,7 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("pi"));
     await tick();
-    adapter.emit({
-      type: "approval_request",
-      payload: { requestId: "req-1", toolName: "write" },
-    });
+    adapter.emit({ type: "row", payload: { item: { itemId: "req-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "approval", requestId: "req-1", title: "Allow write?", toolName: "write", detail: null, state: "pending" } } } });
     await tick();
     manager.respondToolApproval("e1", "req-missing", "allow");
     assert.deepEqual(adapter.approvalCalls, []);
@@ -565,12 +559,9 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { runtimeSessionId: "s1" } });
+    adapter.emit({ type: "session", payload: { runtimeSessionId: "s1" } });
     await tick();
-    adapter.emit({
-      type: "approval_request",
-      payload: { requestId: "req-1", toolName: "bash" },
-    });
+    adapter.emit({ type: "row", payload: { item: { itemId: "req-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "approval", requestId: "req-1", title: "Allow bash?", toolName: "bash", detail: null, state: "pending" } } } });
     await tick();
     // Far past both ceilings: parked runs do not fail.
     timers.run(100_000);
@@ -597,14 +588,11 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("claude"));
     await tick();
-    adapter.emit({
-      type: "approval_request",
-      payload: { requestId: "req-1", toolName: "bash" },
-    });
+    adapter.emit({ type: "row", payload: { item: { itemId: "req-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "approval", requestId: "req-1", title: "Allow bash?", toolName: "bash", detail: null, state: "pending" } } } });
     await tick();
     timers.run(2);
     const events = await collect(stream);
-    assert.equal(events[0]?.type, "approval_request");
+    assert.equal(events[0]?.type, "row");
     assert.equal(events[1]?.type, "error");
     assert.equal(events[1]?.payload?.["reason"], "approval_timeout");
     assert.equal(adapter.signal?.aborted, true);

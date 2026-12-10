@@ -1,63 +1,59 @@
+import type { AssembledRow, JournalAssembler } from "./assembler.js";
 import type { RuntimeEvent } from "../contract/events.js";
-import type { PlatformEvent } from "../types.js";
+import type { PlatformEvent, WireJournalRow } from "../types.js";
 import { isTerminalPlatformEvent } from "./platform-event.js";
 
 /**
- * Projects the unified RuntimeEvent vocabulary onto the transport stream
- * the Supervisor consumes. Adapters emit terminal events (done/error)
- * themselves — they own exit status — so this projection covers the
- * mid-stream vocabulary only and returns null for journal-only events.
+ * Projects the unified RuntimeEvent vocabulary onto the transport stream the
+ * Supervisor consumes. Content rides as item-keyed snapshot ROWS — the same
+ * convergence Orca applies above its journal (`AgentSessionJournalBatch`:
+ * "cursor-qualified current reduced states, not deltas") — so text deltas,
+ * tool updates, approvals and frames all ship as revised rows keyed by
+ * `itemId`, never as anonymous deltas. `usage` and `activity` are additive
+ * ephemerals (Orca rides contextUsage/activity on batches the same way) and
+ * never create journal rows. Adapters emit terminal events (done/error)
+ * themselves — they own exit status.
  */
-export function projectRuntimeEvent(event: RuntimeEvent): PlatformEvent | null {
+export function projectRuntimeEvent(
+  assembler: JournalAssembler,
+  event: RuntimeEvent,
+  /** The id `assembler.push(event)` returned: the row/turn the event touched. */
+  affectedId: string | null,
+): PlatformEvent | null {
   switch (event.type) {
-    case "text.delta": {
-      return event.channel === "assistant"
-        ? { type: "text_delta", payload: { text: event.text } }
-        : { type: "thinking_delta", payload: { text: event.text } };
+    case "turn.open":
+    case "turn.end": {
+      const turn = affectedId ? assembler.turn(affectedId) : undefined;
+      if (!turn) return null;
+      return {
+        type: "row",
+        payload: {
+          item: {
+            itemId: turn.turnId,
+            turn: turn.turnId,
+            revision: 1,
+            observedAt: turn.endedAt ?? turn.openedAt,
+            body: {
+              kind: "turn",
+              state: turn.state,
+              ...(turn.durationMs !== undefined ? { durationMs: turn.durationMs } : {}),
+            },
+          },
+        },
+      };
     }
     case "item.open":
     case "item.update":
-    case "item.close": {
-      if (event.body.kind === "tool-call") {
-        const body = event.body;
-        return {
-          type: "tool",
-          payload: {
-            toolName: body.name,
-            state: body.state,
-            ...(body.callId ? { callId: body.callId } : {}),
-            ...(body.input !== undefined ? { toolInput: body.input } : {}),
-            ...(body.output ? { output: body.output } : {}),
-            ...(body.exitCode !== undefined ? { exitCode: body.exitCode } : {}),
-          },
-        };
-      }
-      if (event.body.kind === "diff") {
-        return {
-          type: "tool",
-          payload: {
-            toolName: "file_change",
-            state: event.type === "item.close" ? "completed" : "running",
-            output: event.body.patch,
-            toolInput: { path: event.body.path },
-          },
-        };
-      }
-      // message/status/turn/frame/approval/question rows are journal-only
-      // or ride their own vocabulary (activity, provider.frame, request.open).
-      return null;
-    }
-    case "request.open": {
-      return {
-        type: "approval_request",
-        payload: {
-          requestId: event.request,
-          toolName: event.body.toolName ?? "unknown",
-          ...(event.body.input !== undefined ? { toolInput: event.body.input } : {}),
-          ...(event.body.title ? { title: event.body.title } : {}),
-          ...(event.body.detail !== undefined ? { detail: event.body.detail } : {}),
-        },
-      };
+    case "item.close":
+    case "text.delta":
+    case "text.close":
+    case "provider.frame":
+    case "request.open":
+    case "request.withdrawn":
+    case "request.resolved": {
+      const row = affectedId ? assembler.row(affectedId) : undefined;
+      if (!row) return null;
+      return { type: "row", payload: { item: wireRow(row) } };
     }
     case "context.usage": {
       return {
@@ -68,18 +64,24 @@ export function projectRuntimeEvent(event: RuntimeEvent): PlatformEvent | null {
     case "activity": {
       return { type: "activity", payload: { text: event.text } };
     }
-    case "provider.frame": {
-      return {
-        type: "provider.frame",
-        payload: { frameKind: event.frameKind, ...event.payload },
-      };
-    }
     default: {
-      // input.accepted / turn.open / turn.end / text.close /
-      // request.withdrawn / session.ended are journal-only here.
+      // input.accepted / session.ended are journal-only here; terminal
+      // outcomes ride the adapter's done/error events.
       return null;
     }
   }
+}
+
+/** Wire form of an assembled row: full snapshot body plus additive flags. */
+function wireRow(row: AssembledRow): WireJournalRow {
+  return {
+    itemId: row.itemId,
+    turn: row.turn,
+    revision: row.revision,
+    observedAt: row.observedAt,
+    ...(row.settled ? { settled: true } : {}),
+    body: row.body,
+  };
 }
 
 /** Terminal helper: the transport-level result event for a finished run. */

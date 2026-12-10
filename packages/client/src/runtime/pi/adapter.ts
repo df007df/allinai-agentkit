@@ -52,7 +52,12 @@ export function createPiAdapter(deps: CreatePiAdapterDeps = {}): PiAdapter {
   // Pending in-band approvals: relay id → its extension_ui reply builder.
   const pendingApprovals = new Map<
     string,
-    { connection: PiRpcConnection; reply: (decision: "allow" | "deny") => Record<string, unknown> }
+    {
+      connection: PiRpcConnection;
+      reply: (decision: "allow" | "deny") => Record<string, unknown>;
+      /** Journals the decision onto this run's stream (request.resolved row). */
+      journal: (event: RuntimeEvent) => void;
+    }
   >();
 
   return {
@@ -101,6 +106,15 @@ export function createPiAdapter(deps: CreatePiAdapterDeps = {}): PiAdapter {
       const pending = pendingApprovals.get(requestId);
       if (!pending) return false;
       pendingApprovals.delete(requestId);
+      // Journal the decision before the protocol reply: the approval row's
+      // resolved state is the durable record, the reply is the effect.
+      pending.journal({
+        type: "request.resolved",
+        request: requestId,
+        decision,
+        ...(reason !== undefined ? { reason } : {}),
+        at: Date.now(),
+      });
       const reply = pending.reply(decision);
       if (reason && decision === "deny" && typeof reply.value === "string") {
         // Fold the human's words into the deny answer pi receives.
@@ -123,8 +137,8 @@ export function createPiAdapter(deps: CreatePiAdapterDeps = {}): PiAdapter {
       const queue = new EventQueue<PlatformEvent>();
       const assembler = new JournalAssembler();
       const emit = (event: RuntimeEvent): void => {
-        assembler.push(event);
-        const projected = projectRuntimeEvent(event);
+        const affected = assembler.push(event);
+        const projected = projectRuntimeEvent(assembler, event, affected);
         if (projected) queue.push(projected);
       };
       let settled = false;
@@ -186,7 +200,7 @@ export function createPiAdapter(deps: CreatePiAdapterDeps = {}): PiAdapter {
           if (id && !runtimeSessionId) {
             runtimeSessionId = id;
             queue.push({
-              type: "init",
+              type: "session",
               payload: {
                 runtimeSessionId: id,
                 ...(input.sessionId ? { resumed: true } : {}),
@@ -227,7 +241,7 @@ export function createPiAdapter(deps: CreatePiAdapterDeps = {}): PiAdapter {
           return;
         }
         const relayId = `${runId}:${request.id}`;
-        pendingApprovals.set(relayId, { connection, reply: approval.reply });
+        pendingApprovals.set(relayId, { connection, reply: approval.reply, journal: emit });
         emit({
           type: "request.open",
           request: relayId,

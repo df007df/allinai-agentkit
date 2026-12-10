@@ -215,12 +215,57 @@ export class JournalAssembler {
           body: event.body,
           state: "pending",
         });
-        return event.request;
+        // The approval is a journal row too: item-keyed, snapshot semantics,
+        // settled only by a decision or withdrawal (Orca's awaited-prompt rows).
+        const approvalRow = this.mintRow(
+          event.request,
+          this.openTurn?.turnId ?? null,
+          {
+            kind: "approval",
+            requestId: event.request,
+            title: event.body.title,
+            ...(event.body.toolName !== undefined ? { toolName: event.body.toolName } : {}),
+            ...(event.body.input !== undefined ? { input: event.body.input } : {}),
+            detail: event.body.detail ?? null,
+            ...(event.body.options !== undefined ? { options: event.body.options } : {}),
+            state: "pending",
+          },
+          event.at,
+        );
+        return approvalRow.itemId;
       }
       case "request.withdrawn": {
         const approval = this.approvalMap.get(event.request);
         if (approval && approval.state === "pending") {
           approval.state = "withdrawn";
+        }
+        const withdrawnRow = this.rowMap.get(event.request);
+        if (withdrawnRow && !withdrawnRow.settled) {
+          withdrawnRow.revision += 1;
+          withdrawnRow.body = { ...withdrawnRow.body, state: "withdrawn" } as typeof withdrawnRow.body;
+          withdrawnRow.observedAt = event.at;
+          withdrawnRow.settled = true;
+        }
+        return event.request;
+      }
+      case "request.resolved": {
+        const resolved = this.approvalMap.get(event.request);
+        if (resolved && resolved.state === "pending") {
+          resolved.state = "resolved";
+          resolved.decision = event.decision;
+          if (event.reason !== undefined) resolved.reason = event.reason;
+        }
+        const resolvedRow = this.rowMap.get(event.request);
+        if (resolvedRow && !resolvedRow.settled) {
+          resolvedRow.revision += 1;
+          resolvedRow.body = {
+            ...resolvedRow.body,
+            state: "resolved",
+            decision: event.decision,
+            ...(event.reason !== undefined ? { reason: event.reason } : {}),
+          } as typeof resolvedRow.body;
+          resolvedRow.observedAt = event.at;
+          resolvedRow.settled = true;
         }
         return event.request;
       }
@@ -263,6 +308,17 @@ export class JournalAssembler {
   /** True once at least one turn opened; items before that are rejected. */
   get sawTurn(): boolean {
     return this.turnsOpened > 0;
+  }
+
+  /** The journaled row for an id, if one exists. Adapters use this to ship
+   *  snapshot rows upstream without re-deriving bodies. */
+  row(itemId: string): AssembledRow | undefined {
+    return this.rowMap.get(itemId);
+  }
+
+  /** The journaled turn record for an id, if one exists. */
+  turn(turnId: string): AssembledTurn | undefined {
+    return this.turnList.find((entry) => entry.turnId === turnId);
   }
 
   snapshot(): JournalSnapshot {

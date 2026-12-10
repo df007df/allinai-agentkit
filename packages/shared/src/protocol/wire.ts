@@ -20,7 +20,7 @@ import {
 } from "./types.js";
 
 /** Shared Hub ↔ Agent Client protocol identity. */
-export const AGENT_CLIENT_PROTOCOL_VERSION = 2;
+export const AGENT_CLIENT_PROTOCOL_VERSION = 3;
 
 const CAPABILITY_SHELL_FIELDS = ["command", "argv", "shell"] as const;
 

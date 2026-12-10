@@ -1,14 +1,10 @@
 import type { PlatformEvent } from "../types.js";
 
 export const PLATFORM_EVENT_TYPES = [
-  "init",
-  "text_delta",
-  "thinking_delta",
-  "tool",
-  "approval_request",
+  "row",
+  "session",
   "usage",
   "activity",
-  "provider.frame",
   "done",
   "error",
 ] as const satisfies readonly PlatformEvent["type"][];
@@ -20,18 +16,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function isPlatformEvent(value: unknown): value is PlatformEvent {
   if (!isRecord(value)) return false;
   if (!PLATFORM_EVENT_TYPES.includes(value.type as PlatformEvent["type"])) return false;
-  if (value.type === "provider.frame") {
-    // Bounded frame: typed fields sit inside the payload.
-    const payload = value.payload;
-    return (
-      isRecord(payload) &&
-      typeof payload.frameKind === "string" &&
-      typeof payload.head === "string" &&
-      typeof payload.byteLength === "number" &&
-      typeof payload.digest === "string" &&
-      typeof payload.truncated === "boolean"
-    );
-  }
   if (value.type === "done") return value.payload === undefined || isRecord(value.payload);
   return isRecord(value.payload);
 }
