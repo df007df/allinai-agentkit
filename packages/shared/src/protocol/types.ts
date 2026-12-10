@@ -65,7 +65,10 @@ export const CLIENT_EVENT_CONTENT_TYPES = [
   "text_delta",
   "thinking_delta",
   "tool",
-  "vendor",
+  "approval_request",
+  "usage",
+  "activity",
+  "provider.frame",
 ] as const;
 
 export type ClientEventContentType =

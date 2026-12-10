@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "vitest";
 import { createAgentControlClient } from "../control.js";
-import { startToolApprovalHttpBridge } from "../control-http.js";
 import type {
   ClientTransport,
   ClientTransportHandlers,
@@ -442,9 +441,9 @@ describe("local agent daemon composition", () => {
     assert.equal(claude.version, null);
   });
 
-  it("keeps booting when the tool-approval bridge fails to listen", async () => {
+  it("boots with a runner that carries in-band approval methods", async () => {
     if (process.platform === "win32") return;
-    dir = mkdtempSync(path.join(tmpdir(), "allinai-agentkit-daemon-bridge-"));
+    dir = mkdtempSync(path.join(tmpdir(), "allinai-agentkit-daemon-approval-"));
     writeFileSync(
       path.join(dir, "config.json"),
       JSON.stringify({
@@ -469,20 +468,14 @@ describe("local agent daemon composition", () => {
     const daemon = await createLocalAgentDaemon({
       configDir: dir,
       credentials,
-      // Approval-capable runner shape so the daemon ATTEMPTS the bridge start;
-      // the injected starter rejects and boot must survive it.
       createRunner: () =>
         ({
           respondToolApproval: () => {},
           ownerOfToolApproval: () => null,
         }) as never,
-      startToolApprovalBridge: async () => {
-        throw new Error("EADDRINUSE: port 8787 taken");
-      },
     });
     close = () => daemon.close();
 
-    // The bridge failure is non-fatal: the daemon is up and serving control.
     assert.deepEqual(await daemon.health(), { status: "unpaired" });
     assert.equal(
       (await createAgentControlClient(path.join(dir, "control.sock")).status())
@@ -491,7 +484,7 @@ describe("local agent daemon composition", () => {
     );
   });
 
-  it("starts the approval bridge for prototype-method runners and replays supervisor decisions", async () => {
+  it("routes control-socket approval decisions into the runner", async () => {
     if (process.platform === "win32") return;
     dir = mkdtempSync(path.join(tmpdir(), "allinai-agentkit-daemon-relay-"));
     writeFileSync(
@@ -515,66 +508,38 @@ describe("local agent daemon composition", () => {
       clear: async () => undefined,
     };
 
-    // The real IsolatedRunnerManager exposes respondToolApproval and
-    // ownerOfToolApproval as PROTOTYPE methods. An object-literal fake masks a
-    // wrapper built with `{ ...baseRunner }`, so this runner is a small class:
-    // the capability gate must survive prototype-only methods.
     const relayed: Array<{
       executionId: string;
       requestId: string;
       decision: "allow" | "deny";
       reason?: string;
     }> = [];
-    class PrototypeMethodRunner {
-      respondToolApproval(
-        executionId: string,
-        requestId: string,
-        decision: "allow" | "deny",
-        reason?: string,
-      ): void {
-        relayed.push({
-          executionId,
-          requestId,
-          decision,
-          ...(reason !== undefined ? { reason } : {}),
-        });
-      }
-      ownerOfToolApproval(requestId: string): string | null {
-        return relayed.some((entry) => entry.requestId === requestId)
-          ? "exec-1"
-          : null;
-      }
-    }
-
-    // Port 0 keeps the real bridge off any fixed endpoint; the injected
-    // starter only records that the daemon actually attempted the start.
-    let bridgeStartAttempts = 0;
     const daemon = await createLocalAgentDaemon({
       configDir: dir,
       credentials,
-      createRunner: () => new PrototypeMethodRunner() as never,
-      startToolApprovalBridge: async (bridgeOptions) => {
-        bridgeStartAttempts += 1;
-        return startToolApprovalHttpBridge({
-          ...bridgeOptions,
-          port: 0,
-        });
-      },
+      createRunner: () =>
+        ({
+          respondToolApproval: (
+            executionId: string,
+            requestId: string,
+            decision: "allow" | "deny",
+            reason?: string,
+          ) => {
+            relayed.push({
+              executionId,
+              requestId,
+              decision,
+              ...(reason !== undefined ? { reason } : {}),
+            });
+          },
+          ownerOfToolApproval: (requestId: string) =>
+            relayed.some((entry) => entry.requestId === requestId) ? "exec-1" : null,
+        }) as never,
     });
     close = () => daemon.close();
 
-    // (i) The capability gate fires on prototype methods: the bridge started.
-    assert.equal(bridgeStartAttempts, 1, "bridge must start for the runner");
-    const bridgeUrl = daemon.toolApprovalBridgeUrl;
-    assert.ok(
-      bridgeUrl?.startsWith("http://127.0.0.1:"),
-      `bridge URL must be a loopback HTTP endpoint, got: ${bridgeUrl}`,
-    );
-
-    // (ii) A supervisor-level decision (the console/control path) must reach
-    // the WRAPPED runner — recorded into the decision map AND forwarded to the
-    // base runner — so a subsequent hook POST replays it instead of denying
-    // with unknown_request_id.
+    // A control-socket decision (console / local operator) must reach the
+    // runner, which routes it into the owning adapter's protocol reply.
     const client = createAgentControlClient(path.join(dir, "control.sock"));
     assert.ok(
       client.respondToolApproval,
@@ -582,32 +547,19 @@ describe("local agent daemon composition", () => {
     );
     await client.respondToolApproval(
       "exec-1",
-      "req-prototype-1",
+      "req-1",
       "allow",
       "human said yes",
     );
-
-    const replay = await fetch(`${bridgeUrl}/control/tool-approval`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        platform: "codex",
-        payload: { requestId: "req-prototype-1", tool_name: "Bash" },
-      }),
-    });
-    assert.equal(replay.status, 200);
-    assert.deepEqual((await replay.json()) as Record<string, unknown>, {
-      decision: "allow",
-      reason: "human said yes",
-    });
-    // The decision was also forwarded to the base runner, not swallowed.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(relayed, [
       {
         executionId: "exec-1",
-        requestId: "req-prototype-1",
+        requestId: "req-1",
         decision: "allow",
         reason: "human said yes",
       },
     ]);
   });
+
 });

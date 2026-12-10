@@ -1260,10 +1260,36 @@ export class ClientSupervisor {
           });
           continue;
         }
-        // Vendor events are lossless SDK passthrough retained for local
-        // debugging; they stay out of the durable outbox and the Hub by
-        // default. They must not be treated as terminal either.
-        if (event.type === "vendor") {
+        if (event.type === "approval_request") {
+          // In-band approval: surfaces to the console as a progress event
+          // carrying `toolApproval` (the hub's existing observation shape)
+          // and parks the run until respondToolApproval relays a decision.
+          logExecution("info", "runner_approval_request", executionId, {
+            requestId: event.payload.requestId,
+            toolName: event.payload.toolName,
+          });
+          this.appendProgressIfRunning(executionId, {
+            type: "approval_request",
+            payload: {
+              toolApproval: {
+                requestId: event.payload.requestId,
+                toolName: event.payload.toolName,
+                toolInput: event.payload.toolInput ?? {},
+              },
+            },
+          } as unknown as PlatformEvent & { type: ClientEventContentType });
+          continue;
+        }
+        if (event.type === "usage" || event.type === "activity") {
+          this.appendProgressIfRunning(executionId, event as PlatformEvent & {
+            type: ClientEventContentType;
+          });
+          continue;
+        }
+        // Bounded provider frames are the lossless-but-capped fallback for
+        // vendor traffic with no precise counterpart. They stay out of the
+        // durable outbox and the Hub by default and are never terminal.
+        if (event.type === "provider.frame") {
           continue;
         }
         if (event.type === "done") {

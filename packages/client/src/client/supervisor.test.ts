@@ -863,7 +863,7 @@ describe("ClientSupervisor", () => {
     });
     runner.emit("completed", {
       type: "error",
-      payload: { reason: "late_runner_error" },
+      payload: { reason: "late_runner_error", message: "late runner error" },
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
 

@@ -75,6 +75,11 @@ type ControlledAdapter = {
   fail(error: Error): void;
   readonly signal: AbortSignal | undefined;
   readonly startedInputs: readonly PlatformRunInput[];
+  readonly approvalCalls: readonly {
+    requestId: string;
+    decision: string;
+    reason?: string;
+  }[];
 };
 
 function fakeAdapters(): {
@@ -95,11 +100,16 @@ function fakeAdapters(): {
         signal: undefined as AbortSignal | undefined,
         inputs: [] as PlatformRunInput[],
         sinks: [] as PushQueue<PlatformEvent>[],
+        approvals: [] as Array<{ requestId: string; decision: string; reason?: string }>,
       };
       const platformAdapter = {
         id,
         async probe() {
           return { installed: true, version: "test" };
+        },
+        respondApproval(requestId: string, decision: "allow" | "deny", reason?: string) {
+          state.approvals.push({ requestId, decision, ...(reason !== undefined ? { reason } : {}) });
+          return requestId === "req-1";
         },
         async *start(input: PlatformRunInput, signal: AbortSignal) {
           state.signal = signal;
@@ -141,6 +151,9 @@ function fakeAdapters(): {
         },
         get startedInputs() {
           return state.inputs;
+        },
+        get approvalCalls() {
+          return state.approvals;
         },
       });
       return adapters.get(id)!;
@@ -214,6 +227,7 @@ class PushQueue<T> {
 function managerOptions(
   lookup: PlatformAdapterLookup,
   timers: FakeTimers,
+  extra: Partial<RunnerManagerOptions> = {},
 ): RunnerManagerOptions {
   return {
     adapters: lookup,
@@ -222,6 +236,7 @@ function managerOptions(
     totalTimeoutMs: 300,
     scheduleTimeout: timers.schedule,
     clearScheduledTimeout: timers.clear,
+    ...extra,
   };
 }
 
@@ -233,9 +248,9 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: { sessionId: "s1" } });
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s1" } });
     adapter.emit({ type: "text_delta", payload: { text: "hello" } });
-    adapter.emit({ type: "error", payload: { reason: "adapter_failed" } });
+    adapter.emit({ type: "error", payload: { reason: "adapter_failed", message: "adapter failed" } });
 
     const events = await collect(stream);
 
@@ -267,7 +282,7 @@ describe("InProcessRunnerManager", () => {
     const events = await collect(manager.start("e1", runInput("pi")));
     assert.equal(events.length, 1);
     assert.equal(events[0]?.type, "error");
-    assert.equal(events[0]?.payload?.reason, "platform_adapter_unavailable");
+    assert.equal(events[0]?.payload?.["reason"], "platform_adapter_unavailable");
   });
 
   it("reports a failure when the adapter stream ends before a terminal event", async () => {
@@ -277,7 +292,7 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: {} });
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
     adapter.end();
 
     const events = await collect(stream);
@@ -286,7 +301,7 @@ describe("InProcessRunnerManager", () => {
       ["init", "error"],
     );
     assert.match(
-      String(events.at(-1)?.payload?.reason),
+      String((events.at(-1)?.payload as Record<string, unknown>)?.["reason"]),
       /runner_stream_ended/,
     );
   });
@@ -299,14 +314,14 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: {} });
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
     // Events keep arriving just inside the stall window: no stall failure.
     // Each emit wakes drain on a microtask; tick first so the manager has
     // actually processed the event (and restarted the stall clock) before
     // firing the fake clock.
     for (let n = 1; n <= 3; n += 1) {
       await tick();
-      adapter.emit({ type: "tool", payload: { n } });
+      adapter.emit({ type: "tool", payload: { toolName: "bash", state: "running" } });
       await tick();
       timers.run(49);
     }
@@ -318,8 +333,8 @@ describe("InProcessRunnerManager", () => {
       ["init", "tool", "tool", "tool", "error"],
     );
     const totalEvent = events.at(-1);
-    assert.equal(totalEvent?.payload?.phase, "total");
-    assert.match(String(totalEvent?.payload?.message), /total limit/);
+    assert.equal((totalEvent?.payload as Record<string, unknown>)?.["phase"], "total");
+    assert.match(String((totalEvent?.payload as Record<string, unknown>)?.["message"]), /total limit/);
   });
 
   it("fires a first-event watchdog when the adapter stays silent and aborts the run", async () => {
@@ -335,7 +350,7 @@ describe("InProcessRunnerManager", () => {
 
     assert.equal(events.length, 1);
     assert.equal(events[0]?.type, "error");
-    assert.equal(events[0]?.payload?.phase, "first_event");
+    assert.equal(events[0]?.payload?.["phase"], "first_event");
     assert.equal(adapter.signal?.aborted, true);
   });
 
@@ -347,7 +362,7 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    adapter.emit({ type: "init", payload: {} });
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
     await tick(); // let drain process init and disarm the first-event timer
     timers.run(10); // would be the first-event deadline
     adapter.emit({ type: "done", payload: {} });
@@ -366,7 +381,7 @@ describe("InProcessRunnerManager", () => {
 
     const stream = manager.start("e1", runInput("claude"));
     await tick();
-    adapter.emit({ type: "init", payload: {} });
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s-init" } });
     await tick(); // let drain process init before arming the fake clock
     timers.run(50);
     const events = await collect(stream);
@@ -375,7 +390,7 @@ describe("InProcessRunnerManager", () => {
       events.map((event) => event.type),
       ["init", "error"],
     );
-    assert.equal(events.at(-1)?.payload?.phase, "stall");
+    assert.equal((events.at(-1)?.payload as Record<string, unknown>)?.["phase"], "stall");
   });
 
   it("turns a thrown adapter error into one terminal error without poisoning later runs", async () => {
@@ -392,7 +407,7 @@ describe("InProcessRunnerManager", () => {
       ["error"],
     );
     assert.equal(
-      firstEvents[0]?.payload?.reason,
+      (firstEvents[0]?.payload as Record<string, unknown>)?.["reason"],
       "platform_adapter_failed",
     );
 
@@ -493,18 +508,106 @@ describe("InProcessRunnerManager", () => {
     assert.equal(manager.hasActiveExecution("e2"), false);
   });
 
-  it("respondToolApproval and ownerOfToolApproval stay as bridge-compatibility no-ops", async () => {
+  it("routes in-band approvals to the owning adapter and parks the watchdogs", async () => {
     const fake = fakeAdapters();
     const manager = createRunnerManager({ adapters: fake.lookup });
+    const adapter = fake.forPlatform("codex");
+
     const stream = manager.start("e1", runInput("codex"));
     await tick();
-    assert.doesNotThrow(() =>
-      manager.respondToolApproval("e1", "req-1", "deny", "not today"),
-    );
-    assert.equal(manager.ownerOfToolApproval("req-1"), null);
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s1" } });
+    await tick();
+    adapter.emit({
+      type: "approval_request",
+      payload: { requestId: "req-1", toolName: "bash", toolInput: { command: "rm -rf /" } },
+    });
+    await tick();
+    assert.equal(manager.ownerOfToolApproval("req-1"), "e1");
     assert.equal(manager.ownerOfToolApproval("req-unknown"), null);
-    fake.forPlatform("codex").emit({ type: "done", payload: {} });
+
+    // Decision routing reaches the adapter and clears the parked request.
+    manager.respondToolApproval("e1", "req-1", "deny", "not today");
+    assert.deepEqual(adapter.approvalCalls, [
+      { requestId: "req-1", decision: "deny", reason: "not today" },
+    ]);
+    assert.equal(manager.ownerOfToolApproval("req-1"), null);
+
+    adapter.emit({ type: "done", payload: { text: "ok" } });
+    const events = await collect(stream);
+    assert.equal(events.at(-1)?.type, "done");
+  });
+
+  it("an unknown approval decision is ignored and stays parked", async () => {
+    const fake = fakeAdapters();
+    const manager = createRunnerManager({ adapters: fake.lookup });
+    const adapter = fake.forPlatform("pi");
+
+    const stream = manager.start("e1", runInput("pi"));
+    await tick();
+    adapter.emit({
+      type: "approval_request",
+      payload: { requestId: "req-1", toolName: "write" },
+    });
+    await tick();
+    manager.respondToolApproval("e1", "req-missing", "allow");
+    assert.deepEqual(adapter.approvalCalls, []);
+    assert.equal(manager.ownerOfToolApproval("req-1"), "e1");
+
+    adapter.emit({ type: "error", payload: { reason: "x", message: "x" } });
     await collect(stream);
+  });
+
+  it("a parked approval suspends the stall and total watchdogs", async () => {
+    const fake = fakeAdapters();
+    const timers = new FakeTimers();
+    const manager = createRunnerManager(managerOptions(fake.lookup, timers));
+    const adapter = fake.forPlatform("codex");
+
+    const stream = manager.start("e1", runInput("codex"));
+    await tick();
+    adapter.emit({ type: "init", payload: { runtimeSessionId: "s1" } });
+    await tick();
+    adapter.emit({
+      type: "approval_request",
+      payload: { requestId: "req-1", toolName: "bash" },
+    });
+    await tick();
+    // Far past both ceilings: parked runs do not fail.
+    timers.run(100_000);
+    await tick();
+    assert.equal(manager.hasActiveExecution("e1"), true);
+
+    // The decision resumes normal watchdog coverage.
+    manager.respondToolApproval("e1", "req-1", "allow");
+    adapter.emit({ type: "activity", payload: { text: "resumed" } });
+    await tick();
+    timers.run(50);
+    const events = await collect(stream);
+    assert.equal(events.at(-1)?.type, "error");
+    assert.equal((events.at(-1)?.payload as Record<string, unknown>)?.["phase"], "stall");
+  });
+
+  it("an unanswered approval hits the approval ceiling when configured", async () => {
+    const fake = fakeAdapters();
+    const timers = new FakeTimers();
+    const manager = createRunnerManager(
+      managerOptions(fake.lookup, timers, { approvalTimeoutMs: 2 }),
+    );
+    const adapter = fake.forPlatform("claude");
+
+    const stream = manager.start("e1", runInput("claude"));
+    await tick();
+    adapter.emit({
+      type: "approval_request",
+      payload: { requestId: "req-1", toolName: "bash" },
+    });
+    await tick();
+    timers.run(2);
+    const events = await collect(stream);
+    assert.equal(events[0]?.type, "approval_request");
+    assert.equal(events[1]?.type, "error");
+    assert.equal(events[1]?.payload?.["reason"], "approval_timeout");
+    assert.equal(adapter.signal?.aborted, true);
   });
 
   it("starting the same executionId twice returns the same stream", async () => {

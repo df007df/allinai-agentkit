@@ -1,19 +1,7 @@
-import {
-  createClaudeAdapter,
-  type ClaudeAdapter,
-  type CreateClaudeAdapterDeps,
-} from "./claude.js";
-import {
-  createCodexAdapter,
-  type CodexAdapter,
-  type CreateCodexAdapterDeps,
-} from "./codex.js";
-import {
-  createPiAdapter,
-  type CreatePiAdapterDeps,
-  type PiAdapter,
-} from "./pi.js";
-import { createZCodeAdapter, type ZCodeAdapter } from "./zcode.js";
+import { createClaudeAdapter, type ClaudeAdapter, type CreateClaudeAdapterDeps } from "./claude/adapter.js";
+import { createCodexAdapter, type CodexAdapter, type CreateCodexAdapterDeps } from "./codex/adapter.js";
+import { createPiAdapter, type CreatePiAdapterDeps, type PiAdapter } from "./pi/adapter.js";
+import { createZCodeAdapter, type ZCodeAdapter } from "./zcode/adapter.js";
 import type { PlatformId } from "./types.js";
 
 export type RegisteredPlatformAdapter =
@@ -37,9 +25,9 @@ export type CreatePlatformAdapterRegistryDeps = {
   claude?: CreateClaudeAdapterDeps;
   pi?: CreatePiAdapterDeps;
   /**
-   * Environment every CLI child inherits across all platforms (proxy merge
-   * happens before this). Per-platform deps still win when they set their
-   * own childEnv.
+   * Environment every protocol child inherits across all platforms (proxy
+   * merge happens before this). Per-platform deps still win when they set
+   * their own child env.
    */
   childEnv?: NodeJS.ProcessEnv;
 };
@@ -55,7 +43,6 @@ export function createPlatformAdapterRegistry(
       ...deps.codex,
     }),
     claude: createClaudeAdapter({
-      ...(sharedEnv ? { childEnv: sharedEnv } : {}),
       ...deps.claude,
     }),
     pi: createPiAdapter({

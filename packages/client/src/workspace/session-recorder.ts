@@ -107,8 +107,8 @@ export class SessionRecorder {
 
   /**
    * Passes every runner event through untouched while mirroring a normalized
-   * record into events.jsonl. Deltas and vendor frames are skipped: the
-   * session record is a state timeline, not a transcript.
+   * record into events.jsonl. Deltas and bounded provider frames are
+   * skipped: the session record is a state timeline, not a transcript.
    */
   private tee(
     executionId: string,
@@ -120,7 +120,7 @@ export class SessionRecorder {
         if (
           event.type !== "text_delta" &&
           event.type !== "thinking_delta" &&
-          event.type !== "vendor"
+          event.type !== "provider.frame"
         ) {
           recorder.record({
             executionId,

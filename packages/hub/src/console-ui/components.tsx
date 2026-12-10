@@ -75,7 +75,10 @@ const CONTENT_BADGE_LABELS: Record<string, string> = {
   text_delta: "text",
   thinking_delta: "thinking",
   tool: "tool",
-  vendor: "vendor",
+  approval_request: "approval",
+  usage: "usage",
+  activity: "activity",
+  "provider.frame": "frame",
 };
 
 /** Badge label for a timeline event: "progress·tool" reads at a glance. */

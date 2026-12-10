@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { PlatformProbe } from "./types.js";
+import type { PlatformProbe } from "../types.js";
 
 export type WhichFn = (name: string) => Promise<string | null>;
 
