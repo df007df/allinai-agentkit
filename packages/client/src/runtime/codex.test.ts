@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { createCodexAdapter, OptionalRuntimeDependencyError } from "./codex.js";
 
 async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {

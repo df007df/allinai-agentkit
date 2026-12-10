@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { WsClientTransport } from "@allin-ai/agentkit-client/client";
 import { createCredentialStore } from "@allin-ai/agentkit-client/credentials";
 import { MemoryHubStore } from "../hub/testkit/index.js";

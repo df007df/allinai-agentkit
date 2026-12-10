@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { WsClientTransport } from "@allin-ai/agentkit-client/client";
 import { CONSOLE_PLUGINS_PATH } from "../routes.js";
 import { startConsoleServer } from "./index.js";

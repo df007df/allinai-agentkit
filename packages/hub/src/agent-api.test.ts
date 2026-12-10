@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
-import { describe, it } from "node:test";
+import { describe, it, afterEach } from "vitest";
 import {
   AGENT_API_NAMESPACE,
   createAgentApiRouter,
@@ -36,7 +36,7 @@ function startServer(
 }
 
 describe("agent api router", () => {
-  it.afterEach(async () => {
+  afterEach(async () => {
     for (const server of servers.splice(0)) {
       server.close();
     }

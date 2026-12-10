@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { describe, it, test } from "node:test";
+import { describe, it, test } from "vitest";
 import { createStaticHandler } from "./static.js";
 
 interface GetResult {

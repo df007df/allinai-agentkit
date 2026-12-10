@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { createAgentControlClient } from "../control.js";
 import { createAgentHub } from "@allin-ai/agentkit-hub/hub";
 import { MemoryHubStore } from "@allin-ai/agentkit-hub/hub/testkit";

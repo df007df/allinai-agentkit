@@ -4,7 +4,7 @@ import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import { setImmediate } from "node:timers/promises";
-import { test, type TestContext } from "node:test";
+import { onTestFinished, test, type TestContext } from "vitest";
 import { promisify } from "node:util";
 import { WebSocket } from "ws";
 import * as publicHub from "../hub.js";
@@ -170,7 +170,7 @@ async function setup(
   assert.ok(address && typeof address === "object");
   const base = `http://127.0.0.1:${address.port}`;
   const sockets: WebSocket[] = [];
-  t.after(async () => {
+  onTestFinished(async () => {
     for (const socket of sockets) socket.terminate();
     await hub.close();
     if (server.listening) {
@@ -430,7 +430,7 @@ test("rejects an unknown upgrade when the host did not supply an upgrade fallbac
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const socket = net.connect(address.port, "127.0.0.1");
-  t.after(async () => {
+  onTestFinished(async () => {
     socket.destroy();
     await hub.close();
     if (server.listening) {
@@ -645,7 +645,9 @@ test("close aborts pending upgrade authorization and late authorization cannot r
     },
   });
   const socket = net.connect(Number(new URL(base).port), "127.0.0.1");
-  t.after(() => socket.destroy());
+  onTestFinished(() => {
+    socket.destroy();
+  });
   let response = "";
   socket.setEncoding("utf8");
   socket.on("data", (data) => {

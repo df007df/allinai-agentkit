@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { buildPiPrintArgs, mapPiCliEvent, piCliRunInput } from "./pi-cli.js";
 
 describe("pi CLI executor", () => {

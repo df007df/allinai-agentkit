@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { createClaudeAdapter } from "./claude.js";
 
 async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {
@@ -151,7 +151,8 @@ function stubClaudeSlow(controller: AbortController): string {
     [
       "#!/bin/sh",
       "echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-slow\"}'",
-      "sleep 30",
+      // 阻塞命令必须丢弃 stdout/stderr：sleep 继承 stdout 管道会拖住 EOF，abort 后流不闭合
+      "sleep 30 >/dev/null 2>&1",
       "exit 0",
     ].join("\n"),
     { mode: 0o755 },

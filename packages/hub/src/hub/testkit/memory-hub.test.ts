@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import http from "node:http";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { WebSocket } from "ws";
 import type { ClientCommand } from "../../protocol/index.js";
 import { createMemoryHub, MemoryHubStore } from "./index.js";

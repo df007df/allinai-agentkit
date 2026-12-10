@@ -3,7 +3,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { chmod, cp, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { ShellCapabilityHost, type CapabilitySpawn } from "./shell-host.js";
 import type { ShellCapability } from "./types.js";

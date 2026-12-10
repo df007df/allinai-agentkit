@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { AgentClientConfigurationError as DirectConfigurationError } from "./types.js";
 import { ClientStateStore as DirectStateStore } from "./state-store.js";
 import { ClientSupervisor as DirectSupervisor } from "./supervisor.js";

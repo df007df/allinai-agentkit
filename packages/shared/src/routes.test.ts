@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import {
   AGENTKIT_ROOT_PREFIX,
   CONSOLE_PATH_PREFIX,

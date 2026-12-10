@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { createCredentialStore, type CredentialStore } from "./credentials.js";
 import { resolveAgentPathsAt } from "../../shared/src/paths.js";
 import { runLoginFlow } from "./login.js";

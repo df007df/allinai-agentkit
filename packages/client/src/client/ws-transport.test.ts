@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { AgentClientConfigurationError } from "./types.js";
 import { WsClientTransport, type ClientWebSocketLike } from "./ws-transport.js";
 import type { ClientCommand, ClientEvent } from "./types.js";

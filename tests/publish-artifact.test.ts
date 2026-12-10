@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test } from "vitest";
 import { publicationAction, transformManifest } from "../scripts/publish-stage.mjs";
 
 for (const side of ["hub", "client"]) {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { runHubCli } from "./commands.js";
 
 test("Hub web command reports both endpoints and closes on shutdown", async () => {

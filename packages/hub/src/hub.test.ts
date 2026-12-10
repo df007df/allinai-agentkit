@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { test } from "vitest";
 
 test("memory Hub helpers are available only from the testkit subpath", async () => {
   const hub = await import("@allin-ai/agentkit-hub/hub");

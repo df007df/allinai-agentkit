@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 测试运行器从 node:test 迁移到 vitest 5：71 个测试文件统一 vitest 入口（断言保留 `node:assert/strict`），新增根级 `vitest.config.ts`（30s 超时、forks 池），`pnpm test` / `pnpm test:web` 改为 `vitest run`。web host 的 dev:false 用例在没有 next 生产构建（`.next`）的 checkout 上自动跳过，跑一次 `pnpm build` 后恢复执行。
+
 ## 0.6.1 — 2026-10-04
 
 - 重写项目首页介绍，按七组使用场景说明主要功能、解决的问题与提供的方案。

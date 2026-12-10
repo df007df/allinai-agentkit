@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmSync } from "node:fs";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import {
   prepareExecutionWorkspace,
   projectDirectorySuffix,

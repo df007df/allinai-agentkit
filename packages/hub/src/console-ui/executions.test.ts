@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { deriveExecutions, eventsForExecution } from "./executions.js";
 import type { ClientEvent } from "../protocol/index.js";
 

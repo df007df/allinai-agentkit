@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { validateCapabilityInput } from "./input.js";
 import type { JsonSchema } from "./types.js";
 

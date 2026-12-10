@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "vitest";
 import { ClientStateStore, type ExecutionState } from "./state-store.js";
 import { ClientSupervisor, mergeDesiredPlugins } from "./supervisor.js";
 import type { ClientTransport, ClientTransportHandlers } from "./transport.js";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { ZCODE_UNAVAILABLE_REASON, createZCodeAdapter } from "./zcode.js";
 
 async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {

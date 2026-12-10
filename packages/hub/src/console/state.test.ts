@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { ConsoleState, CONSOLE_EVENT_BUFFER_LIMIT } from "./state.js";
 import type { HubObservation } from "./observable-store.js";
 

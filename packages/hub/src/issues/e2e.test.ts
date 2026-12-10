@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { WsClientTransport } from "@allin-ai/agentkit-client/client";
 import { MemoryHubStore } from "../hub/testkit/index.js";
 import type { ClientCommand } from "../protocol/index.js";

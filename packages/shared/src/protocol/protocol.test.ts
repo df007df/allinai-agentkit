@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import {
   AGENT_CLIENT_PROTOCOL_VERSION,
   CLIENT_EVENT_CONTENT_TYPES,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 test("Hub and Client expose independently usable public APIs", async () => {
   const hub = await import("@allin-ai/agentkit-hub");
