@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import {
   KNOWN_EXECUTION_STATES,
   TERMINAL_EXECUTION_STATES,
