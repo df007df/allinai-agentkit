@@ -116,7 +116,7 @@ export default function Runs() {
           </table>
         )}
         <p className="hint">
-          状态筛选项来自 client 的 <code>CLIENT_EVENT_TYPES</code>：client 新增状态时这里自动多一项，
+          状态筛选项来自 client 的 <code>EXECUTION_STATES</code>：client 新增状态时这里自动多一项，
           桌面端不需要同步维护清单。「进行中」= 不在终态集合里，「等待审批」跨状态（卡审批闸门）。
           <br />
           「批准」对应 client 本地策略 requireRunApproval；审批经由控制面 approve 方法回传守护。

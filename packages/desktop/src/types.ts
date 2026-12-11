@@ -3,12 +3,12 @@
  *
  * 协议层的类型与常量一律从 `@allin-ai/agentkit-client` 取，不在这里手抄 ——
  * 手抄的 `isActiveExecution` 已经错过一次（漏了 rejected，client 早就不这么判了）。
- * 该包的 `/protocol` 与 `/routes` 子路径传递依赖为空，浏览器可直接 import。
+ * `/routes` 子路径传递依赖为空，浏览器可直接 import。
  */
-import { CLIENT_EVENT_TYPES, type ClientEventType } from '@allin-ai/agentkit-client/protocol';
 import { HUB_PATH_PREFIX } from '@allin-ai/agentkit-client/routes';
+import { EXECUTION_STATES, type ExecutionState } from '@allin-ai/agentkit-client/client';
 
-export type { ClientEventType };
+export type { ExecutionState };
 
 /**
  * Hub 的 WebSocket 端点。
@@ -132,8 +132,8 @@ export interface RunEntry {
 
 export interface ExecutionInfo {
   executionId?: string;
-  /** 生命周期事件名，与 client 的 CLIENT_EVENT_TYPES 同一套取值。 */
-  state?: ClientEventType | string;
+  /** 生命周期状态名，与 client 的 EXECUTION_STATES 同一套取值。 */
+  state?: ExecutionState | string;
   runtime?: string;
   [key: string]: unknown;
 }
@@ -229,11 +229,11 @@ export interface RuntimeDoneEvent {
 /**
  * 终态事件：出现即代表这条执行不会再变化。
  *
- * 取自 client 的 `CLIENT_EVENT_TYPES` —— 这些是真正会跨线上报的 lifecycle 事件名，
- * 比在桌面端另写一份 `['done','failed',...]` 可靠：client 增删状态时，
- * 这里跟着变，不需要桌面端记得同步。
+ * 取自 client 的 `EXECUTION_STATES`（state-store 的持久化状态机）—— 这些是
+ * 真正会跨线上报的 lifecycle 状态名，比在桌面端另写一份 `['done','failed',...]`
+ * 可靠：client 增删状态时，这里跟着变，不需要桌面端记得同步。
  */
-export const TERMINAL_EXECUTION_STATES: ReadonlySet<string> = new Set<ClientEventType>([
+export const TERMINAL_EXECUTION_STATES: ReadonlySet<string> = new Set<ExecutionState>([
   'done',
   'failed',
   'cancelled',
@@ -258,15 +258,14 @@ export function isPendingExecution(state?: string): boolean {
   return value.includes('pending') || value.includes('approval');
 }
 
-/** 协议层认识的全部 lifecycle 事件名（直接来自 client，不本地维护清单）。 */
-export const KNOWN_EXECUTION_STATES = CLIENT_EVENT_TYPES;
+/** 协议层认识的全部 lifecycle 状态名（直接来自 client，不本地维护清单）。 */
+export const KNOWN_EXECUTION_STATES = EXECUTION_STATES;
 
 /** 状态的中文标签。表里没有的一律原样显示事件名，不兜底错。 */
 const STATE_LABELS: Record<string, string> = {
   received: '已接收',
-  running: '执行中',
   awaiting_approval: '等待审批',
-  progress: '有进展',
+  running: '执行中',
   done: '已完成',
   failed: '失败',
   cancelled: '已取消',
@@ -304,7 +303,7 @@ export interface StateFilterOption {
 
 /** 活跃的排前面、终态排后面：筛选栏一排，先看到的是还在跑的。 */
 function stateOrder(state: string): number {
-  const index = KNOWN_EXECUTION_STATES.indexOf(state as ClientEventType);
+  const index = KNOWN_EXECUTION_STATES.indexOf(state as ExecutionState);
   // 表里没有的事件（client 加了新状态而这版还没跟上）排到末尾，仍然可选。
   return index < 0 ? KNOWN_EXECUTION_STATES.length : index;
 }

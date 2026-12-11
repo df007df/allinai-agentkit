@@ -12,12 +12,12 @@ import {
 
 /**
  * 这些判定以前是手抄的状态名列表，client 改一次就漂一次。
- * 现在真源是 `@allin-ai/agentkit-client/protocol` 的 CLIENT_EVENT_TYPES，
+ * 现在真源是 `@allin-ai/agentkit-client/client` 的 EXECUTION_STATES，
  * 下面的断言就是「别再退回手抄」的护栏。
  */
 
 test("活跃判定是「不在终态集合里」，新增中间态自动算活跃", () => {
-  for (const state of ["received", "running", "awaiting_approval", "progress"]) {
+  for (const state of ["received", "running", "awaiting_approval"]) {
     assert.equal(isActiveExecution(state), true, `${state} 应算活跃`);
   }
   for (const state of ["done", "failed", "cancelled", "rejected", "recovery_required"]) {
@@ -44,7 +44,7 @@ test("空状态不算活跃，也不该被任何具体状态筛中", () => {
   }
 });
 
-test("终态集合是 CLIENT_EVENT_TYPES 的真子集，不能把全部状态都当终态", () => {
+test("终态集合是 EXECUTION_STATES 的真子集，不能把全部状态都当终态", () => {
   for (const state of TERMINAL_EXECUTION_STATES) {
     assert.ok(
       (KNOWN_EXECUTION_STATES as readonly string[]).includes(state),
