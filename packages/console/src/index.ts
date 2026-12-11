@@ -1,6 +1,6 @@
 export {
   deriveExecutions,
-  eventsForExecution,
+  framesForExecution,
   type ExecutionView,
 } from "./executions.js";
 export {
