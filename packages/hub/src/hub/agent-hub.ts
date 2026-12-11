@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   parseClientCommand,
-  parseClientEventBatch,
+  parseExecutionFrameBatch,
   parseClientHello,
   parseHubDownlink,
   parseHubEventAcknowledgement,
@@ -267,8 +267,8 @@ export function createAgentHub<Principal>(
           });
           return;
         }
-        const events = parseClientEventBatch(message);
-        if (!events) {
+        const frames = parseExecutionFrameBatch(message);
+        if (!frames) {
           // Forward compatibility: a newer client may send message types this
           // Hub does not know. Dropping the socket would break mixed-version
           // fleets, so unknown frames are logged and ignored.
@@ -280,7 +280,7 @@ export function createAgentHub<Principal>(
         const watermarks = await store.ingestEvents({
           principal,
           clientId: connection.clientId,
-          events,
+          frames,
         });
         const ack = parseHubEventAcknowledgement({
           type: "event.ack",

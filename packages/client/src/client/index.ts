@@ -4,7 +4,7 @@ export {
   EXECUTION_STATES,
   type AdmissionResult,
   type AdmissionOptions,
-  type EventToAppend,
+  type FrameToAppend,
   type ExecutionState,
   type StoredExecution,
 } from "./state-store.js";

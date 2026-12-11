@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { AgentClientConfigurationError } from "./types.js";
 import { WsClientTransport, type ClientWebSocketLike } from "./ws-transport.js";
-import type { ClientCommand, ClientEvent } from "./types.js";
+import type { ClientCommand, ExecutionFrame } from "../protocol/index.js";
 import type { InventoryReport } from "../protocol/index.js";
 
 function agentRun(
@@ -19,11 +19,12 @@ function agentRun(
   };
 }
 
-function event(executionId = "e1"): ClientEvent {
+function event(executionId = "e1"): ExecutionFrame {
   return {
     executionId,
     eventSeq: 1,
-    type: "received",
+    kind: "status",
+    status: { phase: "starting" },
     occurredAt: "2026-09-18T00:00:00.000Z",
   };
 }
@@ -90,7 +91,7 @@ describe("WsClientTransport", () => {
     assert.match(sockets[0]!.url, /token=test-token/);
     assert.deepEqual(
       sockets[0]!.sent.map((text) => JSON.parse(text)),
-      [{ type: "client.hello", protocolVersion: 3, clientId: "client-a" }],
+      [{ type: "client.hello", protocolVersion: 4, clientId: "client-a" }],
     );
     assert.equal(connected, 1);
 
@@ -117,7 +118,7 @@ describe("WsClientTransport", () => {
 
     const acknowledgement = transport.push([event()]);
     await nextTurn();
-    assert.equal(JSON.parse(sockets[0]!.sent.at(-1)!).type, "event.push");
+    assert.equal(JSON.parse(sockets[0]!.sent.at(-1)!).type, "frame.push");
     sockets[0]!.message({ type: "event.ack", watermarks: { e1: 1 } });
     assert.deepEqual(await acknowledgement, { e1: 1 });
 

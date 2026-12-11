@@ -1,10 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import {
   parseClientCommand,
-  parseClientEventBatch,
+  parseExecutionFrame,
   type ClientCommand,
-  type ClientEvent,
-  type ClientEventType,
+  type ExecutionFrame,
+  type ProjectedExecutionStatus,
+  type RuntimeId,
 } from "../protocol/index.js";
 import type {
   ActivePluginSnapshot,
@@ -46,7 +47,10 @@ export type AdmissionOptions = {
   pluginSnapshot?: ActivePluginSnapshot[];
 };
 
-export type EventToAppend = Omit<ClientEvent, "eventSeq"> & {
+export type FrameToAppend = Omit<
+  Extract<ExecutionFrame, { kind: "journal" }>,
+  "eventSeq"
+> & {
   eventSeq?: number;
 };
 
@@ -209,21 +213,27 @@ export class ClientStateStore implements PluginStateStore {
       const pluginSnapshot = normalizePluginSnapshot(
         options.pluginSnapshot ?? [],
       );
-      const received: ClientEvent = {
+      // Admission publishes the first projected status: starting, carrying the
+      // prompt/runtime so downstream views can show what the run was asked to
+      // do (Orca carries latestPrompt on its status summaries).
+      const admitted: ExecutionFrame = {
         executionId: command.executionId,
         eventSeq: 1,
-        type: "received",
+        kind: "status",
         occurredAt: admittedAt,
+        status: {
+          phase: "starting",
+          ...(command.kind === "agent.run"
+            ? {
+                prompt:
+                  typeof command.payload.prompt === "string"
+                    ? command.payload.prompt
+                    : "",
+                runtime: command.runtime,
+              }
+            : {}),
+        },
       };
-      const receivedPayload: Record<string, unknown> = {};
-      if (command.kind === "agent.run") {
-        // Carry the user-facing prompt (and runtime) on the received event so
-        // upstream views can show what a run was asked to do.
-        receivedPayload.prompt = command.payload.prompt ?? "";
-        receivedPayload.runtime = command.runtime;
-      }
-      if (pluginSnapshot.length > 0) receivedPayload.pluginSnapshot = pluginSnapshot;
-      if (Object.keys(receivedPayload).length > 0) received.payload = receivedPayload;
 
       this.db
         .prepare(
@@ -238,10 +248,10 @@ export class ClientStateStore implements PluginStateStore {
           commandAttempt(command),
           admittedAt,
           admittedAt,
-          received.eventSeq,
+          admitted.eventSeq,
           JSON.stringify(pluginSnapshot),
         );
-      this.insertOutboxEvent(received);
+      this.insertOutboxEvent(admitted);
 
       return {
         disposition: "inserted",
@@ -252,7 +262,7 @@ export class ClientStateStore implements PluginStateStore {
           attempt: commandAttempt(command),
           admittedAt,
           updatedAt: admittedAt,
-          lastEventSeq: received.eventSeq,
+          lastEventSeq: admitted.eventSeq,
           pluginSnapshot,
         },
       };
@@ -284,7 +294,7 @@ export class ClientStateStore implements PluginStateStore {
     executionId: string,
     nextState: ExecutionState,
     payload?: Record<string, unknown>,
-  ): ClientEvent {
+  ): ExecutionFrame {
     return this.transaction(() => {
       const current = this.requireExecutionRow(executionId);
       this.assertLegalTransition(current, nextState);
@@ -293,15 +303,47 @@ export class ClientStateStore implements PluginStateStore {
   }
 
   /**
-   * Appends a non-state runtime event supplied by the caller. If no sequence is
-   * supplied, this store allocates the next sequence. Explicit sequences are
-   * accepted only when they are the next sequence, preventing acknowledgement
-   * watermarks from skipping an event.
+   * Publishes a projected status frame without changing the execution's local
+   * state: used for mid-run attention shifts (in-band tool approvals) that
+   * are runner-level, not store-level transitions.
    */
-  appendEvent(event: EventToAppend): ClientEvent {
-    if (event.type !== "progress") {
+  publishStatus(
+    executionId: string,
+    status: ProjectedExecutionStatus,
+  ): ExecutionFrame {
+    return this.transaction(() => {
+      const current = this.requireExecutionRow(executionId);
+      const occurredAt = now();
+      const frame: ExecutionFrame = {
+        executionId: current.execution_id,
+        eventSeq: current.last_event_seq + 1,
+        kind: "status",
+        occurredAt,
+        status,
+      };
+      this.db
+        .prepare(
+          `UPDATE executions
+           SET updated_at = ?, last_event_seq = ?
+           WHERE execution_id = ?`,
+        )
+        .run(occurredAt, frame.eventSeq, current.execution_id);
+      this.insertOutboxEvent(frame);
+      return frame;
+    });
+  }
+
+  /**
+   * Appends a runtime frame supplied by the caller (journal rows + ephemerals;
+   * projected status frames go through transition/publishStatus). If no
+   * sequence is supplied, this store allocates the next sequence. Explicit
+   * sequences are accepted only when they are the next sequence, preventing
+   * acknowledgement watermarks from skipping a frame.
+   */
+  appendEvent(event: FrameToAppend): ExecutionFrame {
+    if (event.kind !== "journal") {
       throw new TypeError(
-        "Only progress events may be appended directly; state events must use transition",
+        "Only journal frames may be appended directly; status frames must use transition or publishStatus",
       );
     }
     return this.transaction(() => {
@@ -315,7 +357,7 @@ export class ClientStateStore implements PluginStateStore {
           `Event sequence for ${event.executionId} must be ${current.last_event_seq + 1}`,
         );
       }
-      const storedEvent: ClientEvent = { ...event, eventSeq };
+      const storedEvent = { ...event, eventSeq } as ExecutionFrame;
       this.assertValidEvent(storedEvent);
 
       this.insertOutboxEvent(storedEvent);
@@ -330,7 +372,7 @@ export class ClientStateStore implements PluginStateStore {
     });
   }
 
-  listUnackedEvents(executionId?: string): ClientEvent[] {
+  listUnackedEvents(executionId?: string): ExecutionFrame[] {
     const rows = executionId
       ? (this.db
           .prepare(
@@ -371,7 +413,7 @@ export class ClientStateStore implements PluginStateStore {
    * every persisted running execution (or one selected execution) as needing
    * recovery and enqueue a matching state event.
    */
-  markRecoveryRequired(executionId?: string): ClientEvent[] {
+  markRecoveryRequired(executionId?: string): ExecutionFrame[] {
     return this.transaction(() => {
       const rows = executionId
         ? (this.db
@@ -562,15 +604,16 @@ export class ClientStateStore implements PluginStateStore {
     current: ExecutionRow,
     nextState: ExecutionState,
     payload?: Record<string, unknown>,
-  ): ClientEvent {
+  ): ExecutionFrame {
     const occurredAt = now();
-    const event: ClientEvent = {
+    const command = JSON.parse(current.command_json) as ClientCommand;
+    const frame: ExecutionFrame = {
       executionId: current.execution_id,
       eventSeq: current.last_event_seq + 1,
-      type: nextState as ClientEventType,
+      kind: "status",
       occurredAt,
+      status: projectExecutionStatus(command, nextState, payload),
     };
-    if (payload) event.payload = payload;
 
     this.db
       .prepare(
@@ -578,39 +621,102 @@ export class ClientStateStore implements PluginStateStore {
          SET state = ?, updated_at = ?, last_event_seq = ?
          WHERE execution_id = ?`,
       )
-      .run(nextState, occurredAt, event.eventSeq, current.execution_id);
-    this.insertOutboxEvent(event);
-    return event;
+      .run(nextState, occurredAt, frame.eventSeq, current.execution_id);
+    this.insertOutboxEvent(frame);
+    return frame;
   }
 
-  private insertOutboxEvent(event: ClientEvent): void {
+  private insertOutboxEvent(frame: ExecutionFrame): void {
     this.db
       .prepare(
         `INSERT INTO outbox (execution_id, event_seq, event_json)
          VALUES (?, ?, ?)`,
       )
-      .run(event.executionId, event.eventSeq, JSON.stringify(event));
+      .run(frame.executionId, frame.eventSeq, JSON.stringify(frame));
   }
 
-  private parseStoredEvent(eventJson: string): ClientEvent {
-    const parsed = parseClientEventBatch({
-      type: "event.push",
-      events: [JSON.parse(eventJson)],
-    });
+  private parseStoredEvent(eventJson: string): ExecutionFrame {
+    const parsed = parseExecutionFrame(JSON.parse(eventJson));
     if (!parsed) {
-      throw new TypeError("Stored outbox event is invalid");
+      throw new TypeError("Stored outbox frame is invalid");
     }
-    return parsed[0]!;
+    return parsed;
   }
 
-  private assertValidEvent(event: ClientEvent): void {
-    if (
-      !parseClientEventBatch({
-        type: "event.push",
-        events: [event],
-      })
-    ) {
-      throw new TypeError("Cannot append an invalid client event");
+  private assertValidEvent(frame: ExecutionFrame): void {
+    if (!parseExecutionFrame(frame)) {
+      throw new TypeError("Cannot append an invalid execution frame");
     }
+  }
+}
+
+/**
+ * Host projection: the store's local execution state becomes the single
+ * projected status downstream reads (Orca projects working/attention/idle
+ * from journal + host state; runs have terminal outcomes, so exited replaces
+ * idle). Every status frame is a complete current state, safe to join on.
+ */
+function projectExecutionStatus(
+  command: ClientCommand,
+  state: ExecutionState,
+  payload?: Record<string, unknown>,
+): ProjectedExecutionStatus {
+  const descriptor =
+    command.kind === "agent.run"
+      ? {
+          prompt:
+            typeof command.payload.prompt === "string"
+              ? command.payload.prompt
+              : "",
+          runtime: command.runtime,
+        }
+      : {};
+  const reason =
+    payload && typeof payload.reason === "string"
+      ? payload.reason
+      : payload && typeof payload.message === "string"
+        ? payload.message
+        : undefined;
+  const runtimeSessionId =
+    payload && typeof payload.runtimeSessionId === "string"
+      ? payload.runtimeSessionId
+      : undefined;
+  switch (state) {
+    case "received":
+      return { phase: "starting", ...descriptor };
+    case "awaiting_approval":
+      return {
+        phase: "attention",
+        ...descriptor,
+        ...(command.kind === "agent.run"
+          ? {
+              policyApproval: {
+                runtime: command.runtime,
+                prompt:
+                  typeof command.payload.prompt === "string"
+                    ? command.payload.prompt
+                    : "",
+              },
+            }
+          : {}),
+        ...(reason !== undefined ? { reason } : {}),
+      };
+    case "running":
+      return { phase: "working", ...descriptor };
+    case "rejected":
+      return { phase: "exited", outcome: "rejected", ...descriptor, ...(reason !== undefined ? { reason } : {}) };
+    case "done":
+      return {
+        phase: "exited",
+        outcome: "completed",
+        ...descriptor,
+        ...(runtimeSessionId !== undefined ? { runtimeSessionId } : {}),
+      };
+    case "failed":
+      return { phase: "exited", outcome: "failed", ...descriptor, ...(reason !== undefined ? { reason } : {}) };
+    case "cancelled":
+      return { phase: "exited", outcome: "cancelled", ...descriptor, ...(reason !== undefined ? { reason } : {}) };
+    case "recovery_required":
+      return { phase: "exited", outcome: "interrupted", ...descriptor, ...(reason !== undefined ? { reason } : {}) };
   }
 }

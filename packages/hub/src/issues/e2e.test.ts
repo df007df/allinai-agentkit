@@ -104,7 +104,8 @@ describe("issue dispatch end to end", () => {
       {
         executionId: run.executionId,
         eventSeq: 1,
-        type: "done",
+        kind: "status",
+        status: { phase: "exited", outcome: "completed" },
         occurredAt: new Date().toISOString(),
       },
     ]);

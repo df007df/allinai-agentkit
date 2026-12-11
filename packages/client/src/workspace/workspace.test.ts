@@ -155,15 +155,15 @@ describe("session recorder", () => {
     }
     await recorder.drain("exec-1");
 
-    const events = readFileSync(path.join(sessionDir, "events.jsonl"), "utf8")
+    const records = readFileSync(path.join(sessionDir, "events.jsonl"), "utf8")
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { type: string });
-    // session mirrors as a progress frame; unsettled message revisions are
-    // skipped; done is terminal.
+      .map((line) => JSON.parse(line) as { event: { type: string } });
+    // The session record mirrors the normalized runtime stream itself: the
+    // unsettled message revision is skipped; session/done land verbatim.
     assert.deepEqual(
-      events.map((event) => event.type),
-      ["progress", "progress", "done"],
+      records.map((record) => record.event.type),
+      ["session", "row", "done"],
     );
     const summary = JSON.parse(
       readFileSync(path.join(sessionDir, "session.json"), "utf8"),

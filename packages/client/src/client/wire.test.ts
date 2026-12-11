@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import {
   encodeClientHello,
-  encodeClientEventBatch,
+  encodeExecutionFrameBatch,
   parseClientHello,
   parseClientCommand,
-  parseClientEventBatch,
+  parseExecutionFrameBatch,
   parseHubDownlink,
   parseHubEventAcknowledgement,
   encodePluginSyncAcknowledgement,
@@ -80,15 +80,15 @@ describe("client wire protocol", () => {
     }
   });
 
-  it("parses only valid event batches and serializes them as event.push", () => {
-    const batch = parseClientEventBatch({
-      type: "event.push",
-      events: [
+  it("parses only valid frame batches and serializes them as frame.push", () => {
+    const batch = parseExecutionFrameBatch({
+      type: "frame.push",
+      frames: [
         {
           executionId: "e1",
           eventSeq: 0,
-          type: "received",
-          payload: { source: "hub" },
+          kind: "status",
+          status: { phase: "starting", prompt: "hello" },
           occurredAt: "2026-09-18T00:00:00.000Z",
         },
       ],
@@ -98,23 +98,24 @@ describe("client wire protocol", () => {
       {
         executionId: "e1",
         eventSeq: 0,
-        type: "received",
-        payload: { source: "hub" },
+        kind: "status",
+        status: { phase: "starting", prompt: "hello" },
         occurredAt: "2026-09-18T00:00:00.000Z",
       },
     ]);
-    assert.deepEqual(encodeClientEventBatch(batch ?? []), {
-      type: "event.push",
-      events: batch,
+    assert.deepEqual(encodeExecutionFrameBatch(batch ?? []), {
+      type: "frame.push",
+      frames: batch,
     });
     assert.equal(
-      parseClientEventBatch({
-        type: "event.push",
-        events: [
+      parseExecutionFrameBatch({
+        type: "frame.push",
+        frames: [
           {
             executionId: "e1",
             eventSeq: -1,
-            type: "received",
+            kind: "status",
+            status: { phase: "starting" },
             occurredAt: "now",
           },
         ],
@@ -126,7 +127,7 @@ describe("client wire protocol", () => {
   it("accepts only a current-version client hello", () => {
     assert.deepEqual(encodeClientHello("client-a"), {
       type: "client.hello",
-      protocolVersion: 3,
+      protocolVersion: 4,
       clientId: "client-a",
     });
     assert.equal(

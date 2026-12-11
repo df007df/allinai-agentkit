@@ -11,7 +11,7 @@ import type {
   HubStore,
   StoredOffer,
 } from "../hub/index.js";
-import type { ClientEvent, InventoryReport } from "../protocol/index.js";
+import type { ExecutionFrame, InventoryReport } from "../protocol/index.js";
 
 /** A locally policy-gated execution surfaced for approver UIs. */
 export type ExecutionApprovalObservation = {
@@ -43,7 +43,7 @@ export type HubObservation =
       at: number;
     }
   | { kind: "offers.delivered"; clientId: string; count: number; at: number }
-  | { kind: "events.ingested"; clientId: string; count: number; at: number; events: ClientEvent[] }
+  | { kind: "events.ingested"; clientId: string; count: number; at: number; frames: ExecutionFrame[] }
   | { kind: "plugin.acknowledged"; clientId: string; at: number }
   | {
       kind: "inventory.recorded";
@@ -148,29 +148,25 @@ export class ObservableStore<Principal> implements HubStore<Principal> {
     this.notify({
       kind: "events.ingested",
       clientId: input.clientId,
-      count: input.events.length,
+      count: input.frames.length,
       at: Date.now(),
-      events: [...input.events],
+      frames: [...input.frames],
     });
-    // Surface tool-approval asks so an approver UI can act without polling.
-    for (const event of input.events) {
-      const executionApproval = event.payload?.executionApproval as
-        | { runtime?: unknown; prompt?: unknown }
-        | undefined;
-      if (event.type === "progress" && executionApproval) {
+    for (const frame of input.frames) {
+      // Run-approval gates surface on the projected status (phase attention
+      // with the policy descriptor).
+      if (
+        frame.kind === "status" &&
+        frame.status.phase === "attention" &&
+        frame.status.policyApproval
+      ) {
         this.notify({
           kind: "execution_approval.requested",
           clientId: input.clientId,
           approval: {
-            executionId: event.executionId,
-            runtime:
-              typeof executionApproval.runtime === "string"
-                ? executionApproval.runtime
-                : "",
-            prompt:
-              typeof executionApproval.prompt === "string"
-                ? executionApproval.prompt
-                : "",
+            executionId: frame.executionId,
+            runtime: frame.status.policyApproval.runtime,
+            prompt: frame.status.policyApproval.prompt,
           },
           at: Date.now(),
         });
@@ -178,27 +174,27 @@ export class ObservableStore<Principal> implements HubStore<Principal> {
       }
       // In-band approvals arrive as item-keyed approval rows: the pending
       // row body carries requestId/toolName/input for the deciding human.
-      const body =
-        event.type === "progress" && event.eventType === "row"
-          ? (event.payload?.item as { body?: Record<string, unknown> } | undefined)?.body
-          : undefined;
-      if (event.type === "progress" && body && body.kind === "approval" && body.state === "pending") {
-        this.notify({
-          kind: "tool_approval.requested",
-          clientId: input.clientId,
-          approval: {
-            executionId: event.executionId,
-            requestId: String(body.requestId),
-            toolName: String(body.toolName ?? "unknown"),
-            toolInput:
-              body.input &&
-              typeof body.input === "object" &&
-              !Array.isArray(body.input)
-                ? (body.input as Record<string, unknown>)
-                : {},
-          },
-          at: Date.now(),
-        });
+      if (frame.kind !== "journal") continue;
+      for (const row of frame.rows) {
+        const body = row.body as { kind?: string; state?: string; requestId?: unknown; toolName?: unknown; input?: unknown };
+        if (body.kind === "approval" && body.state === "pending") {
+          this.notify({
+            kind: "tool_approval.requested",
+            clientId: input.clientId,
+            approval: {
+              executionId: frame.executionId,
+              requestId: String(body.requestId),
+              toolName: String(body.toolName ?? "unknown"),
+              toolInput:
+                body.input &&
+                typeof body.input === "object" &&
+                !Array.isArray(body.input)
+                  ? (body.input as Record<string, unknown>)
+                  : {},
+            },
+            at: Date.now(),
+          });
+        }
       }
     }
     return result;

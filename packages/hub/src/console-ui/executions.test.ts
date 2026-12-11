@@ -1,32 +1,52 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { deriveExecutions, eventsForExecution } from "./executions.js";
-import type { ClientEvent } from "../protocol/index.js";
+import { deriveExecutions, framesForExecution } from "./executions.js";
+import type { ExecutionFrame } from "../protocol/index.js";
 
-const ev = (over: Partial<ClientEvent>): ClientEvent => ({
-  executionId: "e1", eventSeq: 0, type: "progress",
+const frame = (over: Partial<ExecutionFrame> & { executionId?: string }): ExecutionFrame => ({
+  executionId: "e1", eventSeq: 0, kind: "journal", rows: [],
   occurredAt: "2026-01-01T00:00:00Z", ...over,
-});
+} as ExecutionFrame);
 
-test("derives one view per execution with latest state, sorted most recent first", () => {
-  const events = [
-    ev({ executionId: "old", occurredAt: "2026-01-01T00:00:00Z" }),
-    ev({ executionId: "e1", eventSeq: 1, type: "done", occurredAt: "2026-01-02T00:00:00Z" }),
-    ev({ executionId: "e1", eventSeq: 0, type: "running", occurredAt: "2026-01-01T12:00:00Z" }),
+const status = (
+  over: Partial<Extract<ExecutionFrame, { kind: "status" }>["status"]>,
+  extra: Partial<ExecutionFrame> = {},
+): ExecutionFrame => ({
+  executionId: "e1", eventSeq: 0, kind: "status",
+  status: { phase: "working", ...over },
+  occurredAt: "2026-01-01T00:00:00Z", ...extra,
+} as ExecutionFrame);
+
+test("derives one view per execution with latest projected status, sorted most recent first", () => {
+  const frames = [
+    frame({ executionId: "old", occurredAt: "2026-01-01T00:00:00Z" }),
+    status({ phase: "exited", outcome: "completed" }, { eventSeq: 2, occurredAt: "2026-01-02T00:00:00Z" }),
+    status({ phase: "working" }, { eventSeq: 1, occurredAt: "2026-01-01T12:00:00Z" }),
   ];
-  const views = deriveExecutions(events);
+  const views = deriveExecutions(frames);
   assert.equal(views.length, 2);
   assert.equal(views[0].executionId, "e1");
-  assert.equal(views[0].state, "done");
-  assert.equal(views[0].eventCount, 2);
+  assert.equal(views[0].phase, "exited");
+  assert.equal(views[0].outcome, "completed");
+  assert.equal(views[0].frameCount, 2);
   assert.equal(views[1].executionId, "old");
 });
 
-test("eventsForExecution orders by eventSeq", () => {
-  const events = [
-    ev({ eventSeq: 1 }), ev({ eventSeq: 0, type: "received" }),
-    ev({ executionId: "other" }),
+test("a journal frame never moves the projected status backwards", () => {
+  const frames = [
+    status({ phase: "exited", outcome: "failed", reason: "boom" }, { eventSeq: 3, occurredAt: "2026-01-02T00:00:00Z" }),
+    frame({ eventSeq: 4, occurredAt: "2026-01-02T01:00:00Z" }),
   ];
-  const got = eventsForExecution(events, "e1");
-  assert.deepEqual(got.map((e) => e.eventSeq), [0, 1]);
+  const views = deriveExecutions(frames);
+  assert.equal(views[0].phase, "exited");
+  assert.equal(views[0].outcome, "failed");
+});
+
+test("framesForExecution orders by eventSeq", () => {
+  const frames = [
+    frame({ eventSeq: 1 }), status({ phase: "starting" }, { eventSeq: 0 }),
+    frame({ executionId: "other" }),
+  ];
+  const got = framesForExecution(frames, "e1");
+  assert.deepEqual(got.map((f) => f.eventSeq), [0, 1]);
 });

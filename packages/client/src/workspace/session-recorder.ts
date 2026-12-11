@@ -1,6 +1,5 @@
 import { mkdir, appendFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
-import type { ClientEvent } from "../protocol/index.js";
 import type { PlatformEvent, PlatformRunInput, RunnerManager } from "../runtime/types.js";
 import { bridgeLog } from "../logger.js";
 
@@ -40,13 +39,11 @@ const fs: SessionRecorderFileSystem = {
   unlink: async () => undefined,
 };
 
-const TERMINAL_EVENT_TYPES = new Set([
-  "done",
-  "failed",
-  "cancelled",
-  "rejected",
-  "recovery_required",
-]);
+type RecordedEvent = {
+  executionId: string;
+  occurredAt: string;
+  event: { type: string; payload: Record<string, unknown> };
+};
 
 /**
  * Mirrors the durable client-event stream into
@@ -125,17 +122,12 @@ export class SessionRecorder {
         ) {
           continue;
         }
+        // The record mirrors the normalized runtime stream itself (the fact
+        // source), not a lifecycle-typed view of it.
         recorder.record({
           executionId,
-          eventSeq: 0,
-          type:
-            event.type === "error"
-              ? "failed"
-              : event.type === "done"
-                ? "done"
-                : "progress",
           occurredAt: new Date().toISOString(),
-          payload: event.payload,
+          event: { type: event.type, payload: event.payload ?? {} },
         });
         yield event;
       }
@@ -147,7 +139,9 @@ export class SessionRecorder {
     this.meta.set(meta.executionId, meta);
   }
 
-  private record(event: ClientEvent): void {
+  private record(
+    event: { executionId: string; occurredAt: string; event: { type: string; payload: Record<string, unknown> } },
+  ): void {
     const meta = this.meta.get(event.executionId);
     if (!meta) return;
     const previous = this.writes.get(event.executionId) ?? Promise.resolve();
@@ -159,17 +153,17 @@ export class SessionRecorder {
 
   private async writeEvent(
     meta: SessionRecordMeta,
-    event: ClientEvent,
+    record: RecordedEvent,
   ): Promise<void> {
     try {
       await this.fileSystem.mkdir(meta.sessionDir, { recursive: true });
       await this.fileSystem.appendFile(
         path.join(meta.sessionDir, "events.jsonl"),
-        `${JSON.stringify(event)}\n`,
+        `${JSON.stringify(record)}\n`,
         "utf8",
       );
-      if (TERMINAL_EVENT_TYPES.has(event.type)) {
-        await this.writeSessionSummary(meta, event);
+      if (record.event.type === "done" || record.event.type === "error") {
+        await this.writeSessionSummary(meta, record);
       }
     } catch (error) {
       bridgeLog.warn("execution", "session_record_failed", {
@@ -181,7 +175,7 @@ export class SessionRecorder {
 
   private async writeSessionSummary(
     meta: SessionRecordMeta,
-    terminal: ClientEvent,
+    record: RecordedEvent,
   ): Promise<void> {
     const summary = {
       executionId: meta.executionId,
@@ -189,12 +183,12 @@ export class SessionRecorder {
       project: meta.project?.name,
       cwd: meta.cwd,
       prompt: meta.prompt,
-      state: terminal.type,
-      endedAt: terminal.occurredAt,
+      state: record.event.type === "error" ? "failed" : "done",
+      endedAt: record.occurredAt,
       lastError:
-        terminal.type === "failed"
-          ? ((terminal.payload?.message as string | undefined) ??
-            terminal.payload?.reason)
+        record.event.type === "error"
+          ? ((record.event.payload.message as string | undefined) ??
+            record.event.payload.reason)
           : undefined,
     };
     const file = path.join(meta.sessionDir, "session.json");

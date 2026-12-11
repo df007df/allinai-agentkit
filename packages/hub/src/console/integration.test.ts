@@ -7,16 +7,17 @@ import { WsClientTransport } from "@allin-ai/agentkit-client/client";
 import { createCredentialStore } from "@allin-ai/agentkit-client/credentials";
 import { MemoryHubStore } from "../hub/testkit/index.js";
 import { runLoginFlow } from "../../../client/src/login.js";
-import type { ClientEvent } from "../protocol/index.js";
+import type { ExecutionFrame } from "../protocol/index.js";
 import { resolveAgentPathsAt } from "../paths.js";
 import { CONSOLE_OBSERVE_PATH, LOGIN_APPROVE_PATH } from "../routes.js";
 import { startConsoleServer } from "./index.js";
 
-function executionEvents(count: number): ClientEvent[] {
+function executionEvents(count: number): ExecutionFrame[] {
   return Array.from({ length: count }, (_, index) => ({
     executionId: "e2e-execution",
     eventSeq: index + 1,
-    type: index === 0 ? ("received" as const) : ("running" as const),
+    kind: "status" as const,
+    status: { phase: index === 0 ? ("starting" as const) : ("working" as const) },
     occurredAt: new Date(Date.UTC(2026, 8, 19, 0, 0, index)).toISOString(),
   }));
 }
@@ -148,13 +149,13 @@ describe("console server end-to-end", () => {
       assert.deepEqual(watermarks, { "e2e-execution": 3 });
 
       const snapshotDeadline = Date.now() + 2_000;
-      while (site.runtime.state.snapshot().events.length < 3 && Date.now() < snapshotDeadline) {
+      while (site.runtime.state.snapshot().frames.length < 3 && Date.now() < snapshotDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const snapshot = site.runtime.state.snapshot();
-      assert.equal(snapshot.events.length, 3);
+      assert.equal(snapshot.frames.length, 3);
       assert.deepEqual(
-        snapshot.events.map((event) => event.eventSeq),
+        snapshot.frames.map((frame) => frame.eventSeq),
         [1, 2, 3],
       );
       assert.ok(

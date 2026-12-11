@@ -185,7 +185,7 @@ allinai-agentkit project --name web --remove</code></pre>
           </ul>
           <details class="doc-details"><summary>授权、策略与审批配置参考</summary>
             <p>浏览器授权后签发与 <code>clientId</code> 对应的凭据，保存在本机 0600 文件中。嵌入 Hub 时由宿主提供 <code>authorize</code> 鉴权接口。</p>
-            <p><code>policy.requireRunApproval</code> 默认是 <code>false</code>；设为 <code>true</code> 后，任务先进入 <code>awaiting_approval</code>，等待控制台允许或拒绝。插件同步可设置来源规则，能力调用使用对应的工作目录与权限策略。</p>
+            <p><code>policy.requireRunApproval</code> 默认是 <code>false</code>；设为 <code>true</code> 后，任务先停在 <code>attention</code>（运行审批门），等待控制台允许或拒绝。插件同步可设置来源规则，能力调用使用对应的工作目录与权限策略。</p>
             <p>运行中的工具确认是协议内的一次服务器→客户端请求-响应：Codex 走 app-server <code>requestApproval</code>，Pi 走 <code>extension_ui</code> 请求/响应事件对，Claude 走 SDK <code>canUseTool</code>；决定经 Hub 的 <code>respond_tool_approval</code> 回传给等待中的请求，等待期间执行看门狗让位并支持超时配置。各轨通道与回退规则见<a href="plugins.html#hooks">人工确认参考</a>。</p>
           </details>
 
@@ -524,7 +524,7 @@ export class MyDbHubStore implements HubStore&lt;MyUser&gt; {
   }
   async ingestEvents(input) {
     <span class="c">/* (executionId, eventSeq) 去重落库；只回报已持久化的连续</span>
-<span class="c">       水位；收到即退役 run offer，done/failed 等终态取消 offer */</span>
+<span class="c">       水位；首帧退役 run offer，exited 状态帧取消 offer */</span>
   }
   async acknowledgePluginSync(input) { <span class="c">/* 记录插件确认水位 */</span> }
 
@@ -651,13 +651,17 @@ await site.close();</code></pre>
             对照 Orca 上层的取证结论（<code>agent-session-wire.ts</code> 的
             <code>AgentSessionSubscribeEvent</code>：journal 行批量 + 主机投影状态，
             「cursor-qualified current reduced states, not deltas」，连远程轨也走同一
-            订阅，没有「生命周期 × 内容」矩阵），内容一律收敛为
-            <strong>item 键的快照行</strong>：每轨 translator 把方言增量折叠成 15 种
+            订阅，没有「生命周期 × 内容」矩阵），wire 上只有两种帧：内容一律收敛为
+            <strong>item 键的快照行</strong>（journal 帧），生命周期则是宿主投影出的
+            <strong>单一 status 帧</strong>。每轨 translator 把方言增量折叠成 15 种
             <code>RuntimeEvent</code> 判别联合（契约词汇表，settled 不回退），
-            JournalAssembler 折成 journal 行，共享投影再把行与少量瞬时附加
-            （usage/activity/session）装进 <code>PlatformEvent</code>，supervisor
-            最后套上 9 种执行生命周期信号的信封上报 Hub。文本不再以裸 delta 上网——
-            流式文本以修订行（累计快照）呈现，与 Orca 的 live-text 行同构。
+            JournalAssembler 折成 journal 行——turn/item 身份与生命周期规则全部收敛在
+            assembler（只 turn.open 建轮次），translator 只认领 provider key；
+            投影把行与少量瞬时附加（usage/activity/session）装进 journal 帧。
+            宿主另从本地运行状态投影出独立 status 帧（phase: starting/working/
+            attention/exited，exited 附 outcome），下游读状态只看它。文本不再以
+            裸 delta 上网——流式文本以修订行（累计快照）呈现，与 Orca 的
+            live-text 行同构。曾经的 9 种生命周期事件已整体删除。
           </p>
 
           <div class="arch evm-flow" aria-label="事件三层收敛流程图">
@@ -740,55 +744,67 @@ await site.close();</code></pre>
                 <span class="arch-chip mod">row<small>item 键快照行（8 种 body）</small></span>
                 <span class="arch-chip mod">session<small>平台会话描述</small></span>
                 <span class="arch-chip">usage / activity<small>瞬时附加</small></span>
-                <span class="arch-chip">done / error<small>终态信号</small></span>
+                <span class="arch-chip">done / error<small>运行器终态（宿主投影 exited 状态帧）</small></span>
               </div>
             </div>
 
             <div class="arch-link">
               <div class="arch-wire tall" aria-hidden="true"></div>
               <div class="arch-link-badge">
-                <div class="arch-link-dir">supervisor 装信封 · 状态机 + 去重 + 批量上行</div>
-                <div class="arch-link-sub">done/error → 终态；其余 → progress + 顶层 eventType</div>
+                <div class="arch-link-dir">supervisor 装帧 · 顺序化 + 去重 + 批量上行</div>
+                <div class="arch-link-sub">行/瞬时 → journal 帧；宿主投影 → 独立 status 帧（同序列空间）</div>
               </div>
               <div class="arch-wire tall" aria-hidden="true"></div>
             </div>
 
             <div class="arch-card">
-              <div class="arch-title">第 4 层 · ClientEvent（9 种执行生命周期信号 × 4 种载荷形态，wire 协议）</div>
+              <div class="arch-title">第 4 层 · ExecutionFrame（journal / status 两种帧，wire 协议）</div>
               <div class="arch-row">
-                <span class="arch-chip">received</span>
-                <span class="arch-chip">running</span>
-                <span class="arch-chip">awaiting_approval</span>
-                <span class="arch-chip mod">progress<small>× eventType: row · usage · activity · session</small></span>
-                <span class="arch-chip">done</span>
-                <span class="arch-chip">failed</span>
-                <span class="arch-chip">cancelled</span>
-                <span class="arch-chip">rejected</span>
-                <span class="arch-chip">recovery_required</span>
+                <span class="arch-chip mod">journal 帧<small>rows: item 键快照行 + 瞬时附加（session/usage/activity）</small></span>
+                <span class="arch-chip mod">status 帧<small>宿主投影的单一状态</small></span>
               </div>
-              <pre class="code-block evm-sample"><code>{
+              <div class="arch-row">
+                <span class="arch-chip">starting<small>已受理，尚未产出</small></span>
+                <span class="arch-chip">working<small>执行中</small></span>
+                <span class="arch-chip">attention<small>等人工：审批门 / 工具确认</small></span>
+                <span class="arch-chip">exited<small>outcome: completed · failed · cancelled · rejected · interrupted</small></span>
+              </div>
+              <pre class="code-block evm-sample"><code>// journal 帧：内容（行快照 + 瞬时附加）
+{
   "executionId": "a746ecc6-…",
   "eventSeq": 4,
-  "type": "progress",          <span class="c">// 生命周期信号（run offer 状态机，Hub 去重/重放靠它）</span>
-  "eventType": "row",          <span class="c">// 载荷形态：行 / usage / activity / session</span>
+  "kind": "journal",
   "occurredAt": "2026-09-23T22:41:50.102Z",
-  "payload": {
-    "item": {
-      "itemId": "item_1",      <span class="c">// item 键：同一 item 的修订收敛到同一行</span>
-      "turn": "turn_1",
-      "revision": 7,
-      "body": {
-        "kind": "tool-call",
-        "name": "command_execution",
-        "state": "completed",
-        "output": {
-          "head": "…前 8KB 输出…",
-          "byteLength": 42137,
-          "sha256": "9f2c…",
-          "truncated": true
-        }
+  "rows": [{
+    "itemId": "item_1",        <span class="c">// item 键：同一 item 的修订收敛到同一行</span>
+    "turn": "turn_1",
+    "revision": 7,
+    "body": {
+      "kind": "tool-call",
+      "name": "command_execution",
+      "state": "completed",
+      "output": {
+        "head": "…前 8KB 输出…",
+        "byteLength": 42137,
+        "sha256": "9f2c…",
+        "truncated": true
       }
     }
+  }]
+}
+
+// status 帧：宿主投影的单一生命周期（下游读状态只看它）
+{
+  "executionId": "a746ecc6-…",
+  "eventSeq": 5,
+  "kind": "status",
+  "occurredAt": "2026-09-23T22:41:52.318Z",
+  "status": {
+    "phase": "attention",
+    "toolName": "command_execution",
+    "approvalRequestId": "req-9",
+    "prompt": "检查登录流程…",
+    "runtime": "codex"
   }
 }</code></pre>
             </div>
@@ -798,90 +814,93 @@ await site.close();</code></pre>
           <div class="table-scroll">
           <table class="doc-table">
             <thead>
-              <tr><th>平台方言（示例）</th><th>RuntimeEvent</th><th>传输流（PlatformEvent）</th><th>ClientEvent（上报格式）</th></tr>
+              <tr><th>平台方言（示例）</th><th>RuntimeEvent</th><th>传输流（PlatformEvent）</th><th>ExecutionFrame（上报格式）</th></tr>
             </thead>
             <tbody>
               <tr>
                 <td>codex <code>thread/started</code> · claude <code>system/init</code> · pi <code>session</code></td>
                 <td>adapter 直发（携带平台会话 ID）</td>
                 <td><code>session</code></td>
-                <td><code>progress</code> · eventType=<code>session</code></td>
+                <td>journal 帧 · ephemerals.<code>session</code></td>
               </tr>
               <tr>
                 <td>codex <code>item/agentMessage/delta</code> · pi <code>message_update</code> text_delta · claude <code>stream_event</code> text_delta</td>
                 <td><code>text.delta</code>（assistant）→ 累计快照行</td>
                 <td><code>row</code>（message，逐修订）</td>
-                <td><code>progress</code> · eventType=<code>row</code></td>
+                <td>journal 帧 · <code>rows</code></td>
               </tr>
               <tr>
                 <td>codex <code>item/reasoning/textDelta</code> · pi reasoning_delta · claude thinking_delta</td>
                 <td><code>text.delta</code>（reasoning）</td>
                 <td><code>row</code>（message，逐修订）</td>
-                <td><code>progress</code> · eventType=<code>row</code></td>
+                <td>journal 帧 · <code>rows</code></td>
               </tr>
               <tr>
                 <td>codex <code>item/*</code>（command_execution、file_change、mcp_tool_call、web_search、todo_list）· pi <code>toolcall_*</code> · claude <code>user</code> tool_result</td>
                 <td><code>item.open/update/close</code> × tool-call / diff</td>
                 <td><code>row</code>（tool-call / diff）</td>
-                <td><code>progress</code> · eventType=<code>row</code></td>
+                <td>journal 帧 · <code>rows</code></td>
               </tr>
               <tr>
                 <td>codex <code>item/*/requestApproval</code> · pi <code>extension_ui_request</code> · claude <code>canUseTool</code></td>
                 <td><code>request.open / withdrawn / resolved</code> → 审批行（带 requestId）</td>
                 <td><code>row</code>（approval，pending → resolved/withdrawn）</td>
-                <td><code>progress</code> · eventType=<code>row</code>，决定经 <code>respond_tool_approval</code> 回传</td>
+                <td>journal 帧（approval 行），决定经 <code>respond_tool_approval</code> 回传；attention 状态帧并行可见</td>
               </tr>
               <tr>
                 <td>codex <code>turn/started · turn/completed</code> 等轮次边界</td>
                 <td><code>turn.open / turn.end</code> → 轮次行</td>
                 <td><code>row</code>（turn）</td>
-                <td><code>progress</code> · eventType=<code>row</code></td>
+                <td>journal 帧 · <code>rows</code></td>
               </tr>
               <tr>
                 <td>codex <code>turn/completed</code> / <code>thread/tokenUsage/updated</code></td>
                 <td><code>context.usage</code></td>
                 <td><code>usage</code>（瞬时）</td>
-                <td><code>progress</code> · eventType=<code>usage</code></td>
+                <td>journal 帧 · ephemerals.<code>usage</code></td>
               </tr>
               <tr>
                 <td>codex <code>warning / configWarning</code> 等过程性消息</td>
                 <td><code>activity</code></td>
                 <td><code>activity</code>（瞬时）</td>
-                <td><code>progress</code> · eventType=<code>activity</code></td>
+                <td>journal 帧 · ephemerals.<code>activity</code></td>
               </tr>
               <tr>
                 <td>其余无精确对应物的方言方法</td>
                 <td><code>provider.frame</code> → 有界行</td>
                 <td><code>row</code>（frame，head + sha256 + truncated，不透传原文）</td>
-                <td><code>progress</code> · eventType=<code>row</code></td>
+                <td>journal 帧 · <code>rows</code></td>
               </tr>
               <tr>
                 <td>codex <code>turn/completed</code> · pi <code>agent_end</code> · claude <code>result</code>（成功）</td>
                 <td><code>session.ended</code>（completed）</td>
                 <td><code>done</code></td>
-                <td><code>done</code></td>
+                <td>status 帧 · phase=<code>exited</code> outcome=<code>completed</code></td>
               </tr>
               <tr>
                 <td>codex <code>turn/failed</code> / <code>error</code> · claude <code>result</code>（is_error）</td>
                 <td><code>session.ended</code>（failed）</td>
                 <td><code>error</code></td>
-                <td><code>failed</code></td>
+                <td>status 帧 · phase=<code>exited</code> outcome=<code>failed</code></td>
               </tr>
             </tbody>
           </table>
           </div>
 
           <p class="doc-note">
-            为什么不直接透传平台事件：生命周期信号是 Hub 的公共契约（水位去重、断线重放、
-            offer 退休、执行分组都依赖 9 种稳定枚举）；内容收敛为 item 键的快照行，
-            同一 item 的修订落在同一行上，重复批次可收敛（Orca 同款语义：batch 是
-            「current reduced states, not deltas」）。本地会话记录（events.jsonl）保存
-            行快照供排查与重放，上网内容一律有界——超长输出只保留 head + sha256 +
-            truncated 标记。诚实标注与 Orca 上层的差异：Orca 没有独立的生命周期事件
-            （turn 生命周期就是 journal 行，列表状态由主机投影成
-            <code>working/attention/idle</code> 单值）；agentkit 的 9 种执行生命周期
-            是 run offer 状态机的传输自创，Hub 侧需要它做去重与退休，暂无 Orca 对应物。
-            Console 时间线上每个事件显示为 <code>progress·row</code> 这样的复合标签。
+            为什么不直接透传平台事件：内容收敛为 item 键的快照行，同一 item 的修订
+            落在同一行上，重复批次可收敛（Orca 同款语义：batch 是「current reduced
+            states, not deltas」）；生命周期完全按 Orca 的方式重建——曾经的 9 种
+            生命周期事件（received/running/awaiting_approval/progress/done/failed/
+            cancelled/rejected/recovery_required）已整体删除，改为宿主投影的单一
+            status 帧（参照 Orca 的 working/attention/idle 三值语义，按 agentkit 的
+            run 语义定为 starting/working/attention/exited + 终局 outcome）。Hub 的
+            run 去重与 offer 退休不再看生命周期事件：某执行的首帧（证明 client 已
+            接令）退休 run offer，phase=exited 的 status 帧取消 cancel offer。
+            本地会话记录（events.jsonl）保存归一化流供排查与重放，上网内容一律
+            有界——超长输出只保留 head + sha256 + truncated 标记。Console 时间线上
+            每帧显示为 <code>journal·tool-call</code> / <code>status·attention</code>
+            这样的复合标签。
           </p>
 
           <h3 id="architecture-modules">7.3 模块明细</h3>

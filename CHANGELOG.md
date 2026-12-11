@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 生命周期信号整体退役：wire 只剩 journal 行帧 + 宿主投影 status 帧（Orca 同构收尾）
+
+- 删除 wire 契约中的 9 种生命周期事件（received/running/awaiting_approval/progress/done/failed/cancelled/rejected/recovery_required）及其载荷形态维度（eventType）；`event.push` 更名为 `frame.push`，协议版本 bump 至 4（两端同仓）。wire 上只剩两种 `ExecutionFrame`：**journal 帧**（item 键快照行 rows + 瞬时附加 session/usage/activity）与 **status 帧**（宿主投影的单一状态）。
+- 投影语义参照 Orca 的 working/attention/idle 三值，按 agentkit 的 run 语义定为 `starting/working/attention/exited`，exited 附 outcome（completed/failed/cancelled/rejected/interrupted）；status 帧是完整当前态（含 prompt/runtime/toolName/approvalRequestId/policyApproval/runtimeSessionId），下游可随时中途接入。审批门（requireRunApproval）与工具确认都投影为 attention（后者带 toolName+approvalRequestId），决定落 journal 审批行。
+- Hub 的 run 去重/退休重写：某执行的首帧退休 run offer（证明 client 已接令），phase=exited 的 status 帧取消 cancel offer——不再有任何分支引用生命周期事件。Issues 调度、console 执行视图、可观察 store 全部改读帧。
+- 「Only turn.open creates turns / assembler owns identities」落到契约与实现：turn/item 身份与生命周期规则唯一收敛在 JournalAssembler，translator 只认领 provider key（此前 capability 进度由 supervisor 直接记账，现也 mint 成 status 行）。
+- 下游同步：console 时间线/徽章改按帧（journal·tool-call / status·attention），审批卡读审批行与 attention 状态帧；session recorder 改记归一化运行流本身（无生命周期视图）。
+- site 事件模型章节同步；3 个 web host dev:false 跳过用例原因不变（无 .next 构建产物时跳过）。
+
 ### wire 内容收敛为 item 键快照行（对齐 Orca 上层取证）
 
 - 取证 Orca journal 之上的上层（`agent-session-wire.ts`）：wire 上流动的是 **journal 行批量**（`AgentSessionJournalBatch`：「cursor-qualified current reduced states, not deltas」，item 键快照行）+ **主机投影状态**（`working/attention/idle` 单值），没有「生命周期 × 内容维度」矩阵；远程轨（orcad/runtime RPC）也走同一订阅。

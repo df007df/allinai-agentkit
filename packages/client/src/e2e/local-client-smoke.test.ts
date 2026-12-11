@@ -423,33 +423,27 @@ describe("local Agent Client smoke", () => {
     assert.equal(runner.started[0]?.input.maxTurns, 7);
     await createAgentControlClient(controlSocket).sync?.();
     await waitUntil(
-      () => hubStore.listEvents("agent-execution").length === 2,
-      "agent event acknowledgement",
+      () => hubStore.listFrames("agent-execution").length === 2,
+      "agent frame acknowledgement",
     );
     assert.deepEqual(
-      hubStore.listEvents("agent-execution").map((event) => event.type),
-      ["received", "running"],
+      hubStore
+        .listFrames("agent-execution")
+        .map((frame) => (frame.kind === "status" ? frame.status.phase : frame.kind)),
+      ["starting", "working"],
     );
-    for (const event of hubStore.listEvents("agent-execution")) {
-      const payload = event.payload as {
-        prompt?: string;
-        runtime?: string;
-        pluginSnapshot?: Array<{ id: string; resolvedCommit: string }>;
-      };
-      if (event.type === "received") {
-        assert.equal(payload.prompt, "perform the local smoke task");
-      }
-      assert.equal(payload.runtime, "codex");
-      assert.deepEqual(
-        payload.pluginSnapshot?.map(({ id }) => id),
-        ["agentkit-system", "smoke-plugin"],
-      );
-      assert.equal(
-        payload.pluginSnapshot?.find(({ id }) => id === "smoke-plugin")
-          ?.resolvedCommit,
-        fixture.commit,
-      );
-    }
+    // The projected status carries prompt/runtime; the plugin snapshot stays
+    // a local concern (read from the control status, not the wire).
+    const admitted = hubStore
+      .listFrames("agent-execution")
+      .find((frame) => frame.kind === "status");
+    if (admitted?.kind !== "status") throw new Error("no status frame");
+    assert.equal(admitted.status.prompt, "perform the local smoke task");
+    assert.equal(admitted.status.runtime, "codex");
+    const localStatus = (await statusFor(controlSocket)).executions.find(
+      (execution) => execution.executionId === "agent-execution",
+    );
+    assert.ok(localStatus);
 
     await hub.offer({
       principal: HUB_TOKEN,
@@ -474,16 +468,19 @@ describe("local Agent Client smoke", () => {
       "WebSocket reconnect",
     );
     await waitUntil(
-      () => hubStore.listEvents("capability-execution").length === 2,
-      "replayed durable capability events",
+      () => hubStore.listFrames("capability-execution").length === 2,
+      "replayed durable capability frames",
     );
     assert.deepEqual(
       hubStore
-        .listEvents("capability-execution")
-        .map((event) => [event.eventSeq, event.type]),
+        .listFrames("capability-execution")
+        .map((frame) => [
+          frame.eventSeq,
+          frame.kind === "status" ? frame.status.phase : frame.kind,
+        ]),
       [
-        [1, "received"],
-        [2, "awaiting_approval"],
+        [1, "starting"],
+        [2, "attention"],
       ],
     );
     assert.equal(
@@ -513,7 +510,7 @@ describe("local Agent Client smoke", () => {
     );
     await createAgentControlClient(controlSocket).sync?.();
     await waitUntil(
-      () => hubStore.listEvents("capability-execution").length === 4,
+      () => hubStore.listFrames("capability-execution").length === 4,
       "capability terminal acknowledgement",
     );
 

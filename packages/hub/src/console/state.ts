@@ -1,5 +1,5 @@
 import type {
-  ClientEvent,
+  ExecutionFrame,
   InventoryReport,
   PluginInventoryEntry,
 } from "../protocol/index.js";
@@ -34,7 +34,7 @@ export type ConsolePendingApproval = {
 
 export type ConsoleSnapshot = {
   clients: ConsoleClientView[];
-  events: ClientEvent[];
+  frames: ExecutionFrame[];
   observations: HubObservation[];
   pendingApprovals: ConsolePendingApproval[];
   pendingExecutionApprovals: ConsoleExecutionApproval[];
@@ -50,7 +50,7 @@ export type ConsoleExecutionApproval = {
 
 export class ConsoleState {
   private readonly clients = new Map<string, ConsoleClientView>();
-  private events: ClientEvent[] = [];
+  private frames: ExecutionFrame[] = [];
   private observations: HubObservation[] = [];
   private readonly pendingExecutionApprovals = new Map<
     string,
@@ -104,8 +104,8 @@ export class ConsoleState {
         break;
       }
       case "events.ingested":
-        this.events = trim(
-          [...this.events, ...observation.events.map((e) => ({ ...e }))],
+        this.frames = trim(
+          [...this.frames, ...observation.frames.map((e) => ({ ...e }))],
           this.eventLimit,
         );
         break;
@@ -153,7 +153,7 @@ export class ConsoleState {
   snapshot(): ConsoleSnapshot {
     return {
       clients: [...this.clients.values()],
-      events: [...this.events].sort(
+      frames: [...this.frames].sort(
         (a, b) =>
           a.occurredAt.localeCompare(b.occurredAt) || a.eventSeq - b.eventSeq,
       ),

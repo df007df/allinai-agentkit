@@ -41,7 +41,7 @@ describe("test-only memory hub", () => {
       first.send(
         JSON.stringify({
           type: "client.hello",
-          protocolVersion: 3,
+          protocolVersion: 4,
           clientId: "client-1",
         }),
       );
@@ -69,7 +69,7 @@ describe("test-only memory hub", () => {
       second.send(
         JSON.stringify({
           type: "client.hello",
-          protocolVersion: 3,
+          protocolVersion: 4,
           clientId: "client-1",
         }),
       );
@@ -112,27 +112,28 @@ describe("test-only memory hub", () => {
       ["command-first", "command-second", "command-third"],
     );
 
-    const event = {
+    const frame = {
       executionId: "execution-first",
       eventSeq: 1,
-      type: "received" as const,
+      kind: "status" as const,
+      status: { phase: "starting" as const },
       occurredAt: "2026-09-18T00:00:00.000Z",
     };
     assert.deepEqual(
       await store.ingestEvents({
         principal: "owner",
         clientId: "client-1",
-        events: [event, event],
+        frames: [frame, frame],
       }),
       {
         "execution-first": 1,
       },
     );
-    assert.equal(store.listEvents("execution-first").length, 1);
+    assert.equal(store.listFrames("execution-first").length, 1);
     const snapshot = store.snapshot();
     const restored = new MemoryHubStore<string>();
     restored.restore(snapshot);
-    assert.equal(restored.listEvents("execution-first").length, 1);
+    assert.equal(restored.listFrames("execution-first").length, 1);
     assert.deepEqual(
       await restored.listPendingOffers({
         principal: "owner",
@@ -148,7 +149,7 @@ describe("test-only memory hub", () => {
       await hub.store.registerClient({
         principal: "test-token",
         clientId: "c1",
-        protocolVersion: 3,
+        protocolVersion: 4,
       });
       const report = {
         type: "inventory.report" as const,

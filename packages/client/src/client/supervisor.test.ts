@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, it } from "vitest";
 import { ClientStateStore, type ExecutionState } from "./state-store.js";
 import { ClientSupervisor, mergeDesiredPlugins } from "./supervisor.js";
 import type { ClientTransport, ClientTransportHandlers } from "./transport.js";
-import type { ClientCommand, ClientEvent } from "./types.js";
+import type { ClientCommand } from "./types.js";
+import type { ExecutionFrame } from "../protocol/index.js";
 import type { InventoryReport } from "../protocol/index.js";
 import type { PluginSyncAcknowledgement } from "./types.js";
 import type {
@@ -38,6 +39,20 @@ function agentRun(
     runtime: "codex",
     payload: { prompt: "hello" },
   };
+}
+
+/** Projected lifecycle per frame: status frames carry their phase, journal
+ * frames carry the literal kind. Replaces the deleted lifecycle event types. */
+function frameKinds(frames: ExecutionFrame[]): string[] {
+  return frames.map((frame) =>
+    frame.kind === "status" ? frame.status.phase : frame.kind,
+  );
+}
+
+function statusOf(
+  frame: ExecutionFrame | undefined,
+): Record<string, unknown> {
+  return frame?.kind === "status" ? frame.status : {};
 }
 
 function capabilityInvoke(
@@ -235,7 +250,7 @@ const inventoryReport = (): InventoryReport => ({
 
 class FakeTransport implements ClientTransport {
   handlers: ClientTransportHandlers | null = null;
-  pushed: ClientEvent[][] = [];
+  pushed: ExecutionFrame[][] = [];
   acknowledgements: Record<string, number> = {};
   pushFailure: Error | null = null;
   pluginAcknowledgements: PluginSyncAcknowledgement[] = [];
@@ -246,9 +261,9 @@ class FakeTransport implements ClientTransport {
     this.handlers = handlers;
   }
 
-  async push(events: ClientEvent[]): Promise<Record<string, number>> {
+  async push(frames: ExecutionFrame[]): Promise<Record<string, number>> {
     if (this.pushFailure) throw this.pushFailure;
-    this.pushed.push(events);
+    this.pushed.push(frames);
     return this.acknowledgements;
   }
 
@@ -606,12 +621,12 @@ describe("ClientSupervisor", () => {
     assert.equal(runner.observedState, "running");
     assert.equal(store.getExecution("e1")?.state, "running");
     assert.deepEqual(
-      store.listUnackedEvents("e1").map((event) => event.type),
-      ["received", "running"],
+      frameKinds(store.listUnackedEvents("e1")),
+      ["starting", "working"],
     );
   });
 
-  it("snapshots current active plugin commits before a run and includes them in its durable running event", async () => {
+  it("snapshots current active plugin commits before a run and keeps them local", async () => {
     const transport = new FakeTransport();
     const runner = new FakeRunner(store);
     const plugins = new FakePluginManager();
@@ -630,14 +645,17 @@ describe("ClientSupervisor", () => {
       store.getExecution("e1")?.pluginSnapshot,
       plugins.snapshots,
     );
-    assert.deepEqual(store.listUnackedEvents("e1")[0]?.payload, {
+    // The plugin snapshot stays a local concern; the wire carries the
+    // projected status only.
+    assert.deepEqual(statusOf(store.listUnackedEvents("e1")[0]), {
+      phase: "starting",
       prompt: "hello",
       runtime: "codex",
-      pluginSnapshot: plugins.snapshots,
     });
-    assert.deepEqual(store.listUnackedEvents("e1")[1]?.payload, {
+    assert.deepEqual(statusOf(store.listUnackedEvents("e1")[1]), {
+      phase: "working",
+      prompt: "hello",
       runtime: "codex",
-      pluginSnapshot: plugins.snapshots,
     });
   });
 
@@ -766,16 +784,17 @@ describe("ClientSupervisor", () => {
 
     await eventually(() => {
       assert.deepEqual(
-        store.listUnackedEvents("e1").map((event) => event.type),
-        ["received", "running", "progress", "done"],
+        frameKinds(store.listUnackedEvents("e1")),
+        ["starting", "working", "journal", "exited"],
       );
     });
     assert.deepEqual(store.getExecution("e1")?.state, "done");
-    const progress = store.listUnackedEvents("e1")[2];
-    assert.deepEqual(progress?.eventType, "row");
-    assert.deepEqual(progress?.payload, {
-      item: { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "hello" } },
-    });
+    const journal = store.listUnackedEvents("e1")[2];
+    assert.equal(journal?.kind, "journal");
+    if (journal?.kind !== "journal") throw new Error("unreachable");
+    assert.deepEqual(journal.rows, [
+      { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "hello" } },
+    ]);
   });
 
   it("maps a runner stream error to one durable failed terminal state", async () => {
@@ -799,12 +818,15 @@ describe("ClientSupervisor", () => {
       assert.equal(store.getExecution("e1")?.state, "failed");
     });
     assert.deepEqual(
-      store.listUnackedEvents("e1").map((event) => event.type),
-      ["received", "running", "failed"],
+      frameKinds(store.listUnackedEvents("e1")),
+      ["starting", "working", "exited"],
     );
-    assert.deepEqual(store.listUnackedEvents("e1").at(-1)?.payload, {
+    assert.deepEqual(statusOf(store.listUnackedEvents("e1").at(-1)), {
+      phase: "exited",
+      outcome: "failed",
       reason: "adapter_failed",
-      message: "SDK unavailable",
+      prompt: "hello",
+      runtime: "codex",
     });
   });
 
@@ -834,8 +856,8 @@ describe("ClientSupervisor", () => {
 
     await eventually(() => {
       assert.deepEqual(
-        store.listUnackedEvents("e1").map((event) => event.type),
-        ["received", "running", "cancelled"],
+        frameKinds(store.listUnackedEvents("e1")),
+        ["starting", "working", "exited"],
       );
     });
     assert.equal(store.getExecution("e1")?.state, "cancelled");
@@ -871,13 +893,13 @@ describe("ClientSupervisor", () => {
 
     assert.equal(store.getExecution("recovering")?.state, "recovery_required");
     assert.deepEqual(
-      store.listUnackedEvents("recovering").map((event) => event.type),
-      ["received", "running", "recovery_required"],
+      frameKinds(store.listUnackedEvents("recovering")),
+      ["starting", "working", "exited"],
     );
     assert.equal(store.getExecution("completed")?.state, "done");
     assert.deepEqual(
-      store.listUnackedEvents("completed").map((event) => event.type),
-      ["received", "running", "done"],
+      frameKinds(store.listUnackedEvents("completed")),
+      ["starting", "working", "exited"],
     );
   });
 
@@ -967,7 +989,9 @@ describe("ClientSupervisor", () => {
 
     assert.equal(store.getExecution("capability-e1")?.state, "rejected");
     assert.deepEqual(runner.started, []);
-    assert.deepEqual(store.listUnackedEvents("capability-e1").at(-1)?.payload, {
+    assert.deepEqual(statusOf(store.listUnackedEvents("capability-e1").at(-1)), {
+      phase: "exited",
+      outcome: "rejected",
       reason: "capability_host_unavailable",
     });
   });
@@ -1016,20 +1040,16 @@ describe("ClientSupervisor", () => {
     assert.deepEqual(
       store
         .listUnackedEvents("capability-e1")
-        .map((event) => [event.type, event.payload]),
+        .map((frame) =>
+          frame.kind === "status"
+            ? ["status", frame.status.phase]
+            : ["journal", frame.rows.map((row) => (row.body as { text?: string }).text)],
+        ),
       [
-        ["received", undefined],
-        [
-          "running",
-          {
-            capabilityId: "demo.publish",
-            pluginSnapshot: [
-              { id: "demo.plugin", resolvedCommit: "b".repeat(40) },
-            ],
-          },
-        ],
-        ["progress", { eventType: "progress", phase: "started" }],
-        ["done", { published: true }],
+        ["status", "starting"],
+        ["status", "working"],
+        ["journal", ['{"phase":"started"}']],
+        ["status", "exited"],
       ],
     );
     assert.deepEqual(runner.started, []);
@@ -1130,14 +1150,14 @@ describe("ClientSupervisor", () => {
     await transport.deliver(capabilityInvoke("capability-absent"));
 
     assert.equal(store.getExecution("capability-denied")?.state, "rejected");
-    assert.deepEqual(
-      store.listUnackedEvents("capability-denied").at(-1)?.payload,
-      { reason: "client is disabled" },
+    assert.equal(
+      statusOf(store.listUnackedEvents("capability-denied").at(-1)).reason,
+      "client is disabled",
     );
     assert.equal(store.getExecution("capability-absent")?.state, "rejected");
-    assert.deepEqual(
-      store.listUnackedEvents("capability-absent").at(-1)?.payload,
-      { reason: "capability_not_found" },
+    assert.equal(
+      statusOf(store.listUnackedEvents("capability-absent").at(-1)).reason,
+      "capability_not_found",
     );
     assert.equal(capabilities.invocations.length, 0);
   });
@@ -1179,9 +1199,9 @@ describe("ClientSupervisor", () => {
       store.getExecution("capability-invalid-input")?.state,
       "rejected",
     );
-    assert.deepEqual(
-      store.listUnackedEvents("capability-invalid-input").at(-1)?.payload,
-      { reason: "capability_input_invalid" },
+    assert.equal(
+      statusOf(store.listUnackedEvents("capability-invalid-input").at(-1)).reason,
+      "capability_input_invalid",
     );
     assert.equal(capabilities.invocations.length, 0);
   });
@@ -1367,9 +1387,9 @@ describe("ClientSupervisor", () => {
 
     assert.equal(store.getExecution("capacity-first")?.state, "running");
     assert.equal(store.getExecution("capacity-rejected")?.state, "rejected");
-    assert.deepEqual(
-      store.listUnackedEvents("capacity-rejected").at(-1)?.payload,
-      { reason: "local_capacity_exhausted" },
+    assert.equal(
+      statusOf(store.listUnackedEvents("capacity-rejected").at(-1)).reason,
+      "local_capacity_exhausted",
     );
 
     runner.emit("capacity-first", { type: "done" });
@@ -1406,9 +1426,10 @@ describe("ClientSupervisor", () => {
 
     assert.equal(store.getExecution("approval-first")?.state, "running");
     assert.equal(store.getExecution("approval-full")?.state, "rejected");
-    assert.deepEqual(store.listUnackedEvents("approval-full").at(-1)?.payload, {
-      reason: "local_capacity_exhausted",
-    });
+    assert.equal(
+      statusOf(store.listUnackedEvents("approval-full").at(-1)).reason,
+      "local_capacity_exhausted",
+    );
 
     store.markRecoveryRequired("approval-first");
     await transport.deliver(agentRun("after-recovery"));
@@ -1537,8 +1558,10 @@ describe("ClientSupervisor", () => {
     });
     // The single post-terminal push carried the whole durable sequence.
     assert.deepEqual(
-      transport.pushed.at(-1)?.map((event) => event.type),
-      ["received", "running", "done"],
+      transport.pushed.at(-1)?.map((frame) =>
+        frame.kind === "status" ? frame.status.phase : frame.kind,
+      ),
+      ["starting", "working", "exited"],
     );
   });
 
