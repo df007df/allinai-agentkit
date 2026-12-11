@@ -8,9 +8,10 @@ import path from "node:path";
 import type { ClientCommand } from "./types.js";
 import type { PluginSyncAcknowledgement } from "./types.js";
 import type {
-  ClientEventContentType,
+  ExecutionFrame,
   InventoryReport,
   PluginInventoryEntry,
+  ProjectedExecutionStatus,
 } from "../protocol/index.js";
 import type { ClientTransport } from "./transport.js";
 import type {
@@ -35,6 +36,7 @@ import type {
   PlatformEvent,
   PlatformRunInput,
   RunnerManager,
+  WireJournalRow,
 } from "../runtime/types.js";
 
 type AgentRunCommand = Extract<ClientCommand, { kind: "agent.run" }>;
@@ -292,10 +294,29 @@ function platformRunInput(
   };
 }
 
-function capabilityProgressPayload(
-  event: CapabilityEvent,
-): Record<string, unknown> {
-  return { ...event.payload, eventType: event.type };
+let capabilityRowCounter = 0;
+
+/** Maps a runner PlatformEvent onto a journal frame input: row events become
+ * item-keyed snapshot rows; session/usage/activity ride as additive
+ * ephemerals (Orca rides the same class of fields on its batches). */
+function toJournalFrame(
+  executionId: string,
+  event: PlatformEvent & {
+    type: "row" | "session" | "usage" | "activity";
+  },
+): Omit<Extract<ExecutionFrame, { kind: "journal" }>, "eventSeq"> {
+  const occurredAt = new Date().toISOString();
+  if (event.type === "row") {
+    const item: WireJournalRow = event.payload.item;
+    return { executionId, kind: "journal", occurredAt, rows: [item] };
+  }
+  const ephemerals =
+    event.type === "session"
+      ? { session: event.payload }
+      : event.type === "usage"
+        ? { usage: event.payload }
+        : { activity: event.payload };
+  return { executionId, kind: "journal", occurredAt, rows: [], ephemerals };
 }
 
 function workspaceFromLocalContext(source: LocalContextSource): string {
@@ -549,25 +570,11 @@ export class ClientSupervisor {
     }
     if (decision === "approval") {
       logExecution("info", "awaiting_approval", command.executionId);
+      // The transition publishes the attention status frame (with the policy
+      // gate descriptor) so approver UIs see it without polling. Deliver now:
+      // the frame stays in the local outbox until the next flush otherwise.
       this.options.store.transition(command.executionId, "awaiting_approval", {
         reason: "local_policy_requires_approval",
-      });
-      // Surface the gate as an ingested event so approver UIs see it without
-      // polling (same channel tool approvals use). Deliver now: the state
-      // transition alone stays in the local outbox until the next flush.
-      this.options.store.appendEvent({
-        executionId: command.executionId,
-        type: "progress",
-        occurredAt: new Date().toISOString(),
-        payload: {
-          executionApproval: {
-            runtime: command.runtime,
-            prompt:
-              typeof command.payload.prompt === "string"
-                ? command.payload.prompt
-                : "",
-          },
-        },
       });
       const events = this.options.store.listUnackedEvents(command.executionId);
       void this.deliver(events).catch(() => {
@@ -813,11 +820,26 @@ export class ClientSupervisor {
           if (
             this.options.store.getExecution(executionId)?.state === "running"
           ) {
+            // Capability progress is not a platform journal; the supervisor
+            // mints its status rows (identity rule still: one row per item).
+            const itemId = `cap:${executionId}:${capabilityRowCounter++}`;
             this.options.store.appendEvent({
               executionId,
-              type: "progress",
+              kind: "journal",
               occurredAt: new Date().toISOString(),
-              payload: capabilityProgressPayload(event),
+              rows: [
+                {
+                  itemId,
+                  turn: itemId,
+                  revision: 1,
+                  observedAt: Date.now(),
+                  settled: true,
+                  body: {
+                    kind: "status",
+                    text: JSON.stringify(event.payload),
+                  },
+                },
+              ],
             });
           }
           continue;
@@ -1245,25 +1267,38 @@ export class ClientSupervisor {
     try {
       for await (const event of events) {
         if (
-          event.type === "init" ||
-          event.type === "text_delta" ||
-          event.type === "thinking_delta" ||
-          event.type === "tool"
+          event.type === "row" ||
+          event.type === "session" ||
+          event.type === "usage" ||
+          event.type === "activity"
         ) {
-          if (event.type === "init" || event.type === "tool") {
-            logExecution("debug", `runner_${event.type}`, executionId, {
+          if (event.type === "session") {
+            logExecution("debug", "runner_session", executionId, {
               payload: event.payload,
             });
           }
-          this.appendProgressIfRunning(executionId, event as PlatformEvent & {
-            type: ClientEventContentType;
-          });
-          continue;
-        }
-        // Vendor events are lossless SDK passthrough retained for local
-        // debugging; they stay out of the durable outbox and the Hub by
-        // default. They must not be treated as terminal either.
-        if (event.type === "vendor") {
+          if (event.type === "row") {
+            const body = event.payload.item.body;
+            if (body.kind === "approval") {
+              if (body.state === "pending") {
+                // In-band approval: the run parks on it. Publish attention
+                // with the approval descriptor so downstream can act.
+                logExecution("info", "runner_approval_request", executionId, {
+                  requestId: body.requestId,
+                  toolName: body.toolName,
+                });
+                this.publishStatusIfRunning(executionId, {
+                  phase: "attention",
+                  toolName: body.toolName,
+                  approvalRequestId: body.requestId,
+                });
+              } else if (body.state === "resolved") {
+                // Decision landed: back to working.
+                this.publishStatusIfRunning(executionId, { phase: "working" });
+              }
+            }
+          }
+          this.appendProgressIfRunning(executionId, event);
           continue;
         }
         if (event.type === "done") {
@@ -1334,18 +1369,24 @@ export class ClientSupervisor {
 
   private appendProgressIfRunning(
     executionId: string,
-    event: PlatformEvent & { type: ClientEventContentType },
+    event: PlatformEvent & {
+      type: "row" | "session" | "usage" | "activity";
+    },
   ): void {
     if (this.options.store.getExecution(executionId)?.state !== "running") {
       return;
     }
-    this.options.store.appendEvent({
-      executionId,
-      type: "progress",
-      eventType: event.type,
-      occurredAt: new Date().toISOString(),
-      payload: event.payload ?? {},
-    });
+    this.options.store.appendEvent(toJournalFrame(executionId, event));
+  }
+
+  private publishStatusIfRunning(
+    executionId: string,
+    status: ProjectedExecutionStatus,
+  ): void {
+    if (this.options.store.getExecution(executionId)?.state !== "running") {
+      return;
+    }
+    this.options.store.publishStatus(executionId, status);
   }
 
   private transitionRunningExecution(

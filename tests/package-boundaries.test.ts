@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 test("Hub and Client expose independently usable public APIs", async () => {
   const hub = await import("@allin-ai/agentkit-hub");
@@ -15,7 +15,7 @@ test("Hub and Client expose independently usable public APIs", async () => {
 test("the two packages encode and decode the same protocol", async () => {
   const hub = await import("@allin-ai/agentkit-hub/protocol");
   const client = await import("@allin-ai/agentkit-client/protocol");
-  const hello = { type: "client.hello", clientId: "split-client", protocolVersion: 2 };
+  const hello = { type: "client.hello", clientId: "split-client", protocolVersion: 4 };
   assert.deepEqual(hub.parseClientHello(client.encodeClientHello("split-client")), hello);
   assert.equal(hub.AGENT_CLIENT_PROTOCOL_VERSION, client.AGENT_CLIENT_PROTOCOL_VERSION);
 });

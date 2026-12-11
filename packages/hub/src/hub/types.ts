@@ -2,12 +2,12 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type {
   ClientCommand,
-  ClientEventBatch,
   ClientHello,
   HubEventAcknowledgement,
   InventoryReport,
   PluginConfig,
   PluginSyncAcknowledgement,
+  ExecutionFrame,
 } from "../protocol/index.js";
 
 /** Principal is opaque: the Hub never serializes it or derives it from client input. */
@@ -53,7 +53,7 @@ export interface HubOfferDelivery<Principal> {
 export interface HubEventBatch<Principal> {
   principal: Principal;
   clientId: string;
-  events: ClientEventBatch["events"];
+  frames: ExecutionFrame[];
 }
 export type HubEventIngestResult = HubEventAcknowledgement["watermarks"];
 export interface HubPluginAcknowledgement<Principal> {
@@ -83,9 +83,10 @@ export interface HubStore<Principal> {
   /** Commit before resolving and deduplicate immutable command identities. */
   enqueueOffer(input: HubOfferInput<Principal>): Promise<StoredOffer>;
   /**
-   * Deduplicate (executionId,eventSeq), persist events, return contiguous stored
-   * watermarks. Retire run offers on received, cancel offers on terminal events.
-   * Never acknowledge events before durable commit.
+   * Deduplicate (executionId,eventSeq), persist frames, return contiguous stored
+   * watermarks. Retire run offers on an execution's first frame (it proves the
+   * client took the command); cancel offers when a status frame projects
+   * phase "exited". Never acknowledge frames before durable commit.
    */
   ingestEvents(input: HubEventBatch<Principal>): Promise<HubEventIngestResult>;
   acknowledgePluginSync(

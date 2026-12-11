@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { startConsoleServer } from "./index.js";
 import { CONSOLE_RUNS_PATH } from "../routes.js";
 

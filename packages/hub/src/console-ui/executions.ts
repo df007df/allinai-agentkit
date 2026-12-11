@@ -1,48 +1,77 @@
-import type { ClientEvent } from "../protocol/index.js";
+import type { ExecutionFrame, ExecutionOutcome, ExecutionPhase } from "../protocol/index.js";
 
 export type ExecutionView = {
   executionId: string;
-  state: ClientEvent["type"];
+  /** The projected status of the latest status frame (Orca: single status per session). */
+  phase: ExecutionPhase;
+  outcome?: ExecutionOutcome;
+  reason?: string;
+  runtime?: string;
+  prompt?: string;
   lastOccurredAt: string;
-  eventCount: number;
+  frameCount: number;
 };
 
-function compareEvents(a: ClientEvent, b: ClientEvent): number {
+function compareFrames(a: ExecutionFrame, b: ExecutionFrame): number {
   return a.occurredAt.localeCompare(b.occurredAt) || a.eventSeq - b.eventSeq;
 }
 
-/** Group events per execution; each view carries the latest state
- * (max `(occurredAt, eventSeq)`), its timestamp and the event count.
- * Views are sorted most recent first. */
+/** Group frames per execution; each view carries the projected status of the
+ * latest status frame (max `(occurredAt, eventSeq)`), its timestamp and the
+ * frame count. Views are sorted most recent first. */
 export function deriveExecutions(
-  events: readonly ClientEvent[],
+  frames: readonly ExecutionFrame[],
 ): ExecutionView[] {
-  const groups = new Map<string, { latest: ClientEvent; count: number }>();
-  for (const event of events) {
-    const group = groups.get(event.executionId);
+  const groups = new Map<
+    string,
+    { status: ExecutionFrame | null; lastOccurredAt: string; count: number }
+  >();
+  for (const frame of frames) {
+    const group = groups.get(frame.executionId);
     if (!group) {
-      groups.set(event.executionId, { latest: event, count: 1 });
+      groups.set(frame.executionId, {
+        status: frame.kind === "status" ? frame : null,
+        lastOccurredAt: frame.occurredAt,
+        count: 1,
+      });
       continue;
     }
     group.count += 1;
-    if (compareEvents(event, group.latest) > 0) group.latest = event;
+    if (frame.kind === "status") {
+      if (
+        !group.status ||
+        compareFrames(frame, group.status) > 0
+      ) {
+        group.status = frame;
+      }
+    }
+    if (frame.occurredAt.localeCompare(group.lastOccurredAt) > 0) {
+      group.lastOccurredAt = frame.occurredAt;
+    }
   }
   return [...groups.entries()]
-    .map(([executionId, { latest, count }]) => ({
-      executionId,
-      state: latest.type,
-      lastOccurredAt: latest.occurredAt,
-      eventCount: count,
-    }))
+    .map(([executionId, group]) => {
+      const status = group.status?.kind === "status" ? group.status.status : undefined;
+      return {
+        executionId,
+        phase: status?.phase ?? ("starting" as ExecutionPhase),
+        ...(status?.outcome !== undefined ? { outcome: status.outcome } : {}),
+        ...(status?.reason !== undefined ? { reason: status.reason } : {}),
+        ...(status?.runtime !== undefined ? { runtime: status.runtime } : {}),
+        ...(status?.prompt !== undefined ? { prompt: status.prompt } : {}),
+        lastOccurredAt: group.lastOccurredAt,
+        frameCount: group.count,
+      };
+    })
     .sort((a, b) => b.lastOccurredAt.localeCompare(a.lastOccurredAt));
 }
 
-/** All events for one execution, ordered by `eventSeq` ascending. */
-export function eventsForExecution(
-  events: readonly ClientEvent[],
+/** All frames for one execution, ordered by `eventSeq` ascending. */
+export function framesForExecution(
+  frames: readonly ExecutionFrame[],
   executionId: string,
-): ClientEvent[] {
-  return events
-    .filter((event) => event.executionId === executionId)
+): ExecutionFrame[] {
+  return frames
+    .filter((frame) => frame.executionId === executionId)
     .sort((a, b) => a.eventSeq - b.eventSeq);
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import type { ClientEvent } from "../protocol/index.js";
+import type { ExecutionFrame } from "../protocol/index.js";
 import {
   CONSOLE_POLICY_APPROVAL_PATH,
   CONSOLE_PLUGIN_ACTION_PATH,
@@ -16,14 +16,14 @@ import {
   mergeConsoleClientObservation,
   type AgentEventStream,
 } from "./events.js";
-import { deriveExecutions, eventsForExecution, type ExecutionView } from "./executions.js";
+import { deriveExecutions, framesForExecution, type ExecutionView } from "./executions.js";
 import { IssuesPanel } from "../issues/console-ui.js";
 import { CONSOLE_EVENT_BUFFER_LIMIT, type ConsoleSnapshot } from "../console/state.js";
 import type { HubObservation } from "../console/observable-store.js";
 
 const EMPTY_SNAPSHOT: ConsoleSnapshotFrame = {
   clients: [],
-  events: [],
+  frames: [],
   observations: [],
   serverTime: 0,
   warning: null,
@@ -51,7 +51,7 @@ export type ConsoleSnapshotFrame = {
       }>;
     }>;
   }>;
-  events: ClientEvent[];
+  frames: ExecutionFrame[];
   observations: unknown[];
   pendingApprovals?: Array<{
     clientId: string;
@@ -71,19 +71,24 @@ export type ConsoleSnapshotFrame = {
 };
 
 const CONTENT_BADGE_LABELS: Record<string, string> = {
-  init: "init",
-  text_delta: "text",
-  thinking_delta: "thinking",
-  tool: "tool",
-  vendor: "vendor",
+  row: "row",
+  usage: "usage",
+  activity: "activity",
+  session: "session",
 };
 
-/** Badge label for a timeline event: "progress·tool" reads at a glance. */
-function eventBadgeLabel(event: ClientEvent): string {
-  const base = event.type;
-  if (event.type !== "progress" || !event.eventType) return base;
-  const content = CONTENT_BADGE_LABELS[event.eventType] ?? event.eventType;
-  return `${base}·${content}`;
+/** Badge label for a timeline frame: "status·attention" / "journal·row" read
+ * at a glance. Journal rows add the body kind when one kind dominates. */
+function frameBadgeLabel(frame: ExecutionFrame): string {
+  if (frame.kind === "status") {
+    const base = `status·${frame.status.phase}`;
+    return frame.status.outcome ? `${base}·${frame.status.outcome}` : base;
+  }
+  const kinds = new Set(frame.rows.map((row) => String((row.body as { kind?: string }).kind ?? "row")));
+  const detail = kinds.size === 1 ? [...kinds][0] : `${frame.rows.length} rows`;
+  const ephemeralKinds = frame.ephemerals ? Object.keys(frame.ephemerals) : [];
+  const suffix = ephemeralKinds.length > 0 ? `+${ephemeralKinds.join("+")}` : "";
+  return `journal·${detail}${suffix}`;
 }
 
 /** A locally policy-gated execution awaiting a human allow/deny decision. */
@@ -162,7 +167,7 @@ export function useAgentEvents(): {
     const stream: AgentEventStream = connectAgentEvents({
       onSnapshot: (raw) => {
         const frame = raw as ConsoleSnapshotFrame;
-        if (frame && Array.isArray(frame.events)) {
+        if (frame && Array.isArray(frame.frames)) {
           setSnapshot(frame);
           // Approvals are derived server-side from hub observations, so every
           // snapshot (including the post-reconnect one) rehydrates the cards a
@@ -251,32 +256,32 @@ export function useAgentEvents(): {
                 ],
           );
         }
-        // events.ingested carries the full ClientEvent[] for the batch: merge
+        // events.ingested carries the full ExecutionFrame[] for the batch: merge
         // it straight into the local timeline (dedup + 500-cap, mirroring
         // ConsoleState) instead of refetching the whole snapshot.
         const anyObservation = raw as {
           kind?: string;
-          events?: ClientEvent[];
+          frames?: ExecutionFrame[];
         };
-        if (anyObservation.kind === "events.ingested" && Array.isArray(anyObservation.events)) {
-          const incoming = anyObservation.events;
+        if (anyObservation.kind === "events.ingested" && Array.isArray(anyObservation.frames)) {
+          const incoming = anyObservation.frames;
           setSnapshot((prev) => {
             const base = prev ?? EMPTY_SNAPSHOT;
-            const byKey = new Map<string, ClientEvent>();
-            for (const event of base.events) {
-              byKey.set(`${event.executionId}:${event.eventSeq}`, event);
+            const byKey = new Map<string, ExecutionFrame>();
+            for (const frame of base.frames) {
+              byKey.set(`${frame.executionId}:${frame.eventSeq}`, frame);
             }
-            for (const event of incoming) {
-              byKey.set(`${event.executionId}:${event.eventSeq}`, event);
+            for (const frame of incoming) {
+              byKey.set(`${frame.executionId}:${frame.eventSeq}`, frame);
             }
-            const events = [...byKey.values()]
+            const frames = [...byKey.values()]
               .sort(
                 (a, b) =>
                   a.occurredAt.localeCompare(b.occurredAt) ||
                   a.eventSeq - b.eventSeq,
               )
               .slice(-CONSOLE_EVENT_BUFFER_LIMIT);
-            return { ...base, events };
+            return { ...base, frames };
           });
         }
       },
@@ -365,21 +370,20 @@ function formatTime(iso: string): string {
   )}`;
 }
 
-const TERMINAL_STATES = new Set(["done", "failed", "cancelled", "rejected"]);
-
-function stateBadgeClass(state: ClientEvent["type"]): string {
+function stateBadgeClass(phase: string, outcome?: string): string {
   const base = "console-badge";
-  if (state === "done") return `${base} console-badge-ok`;
-  if (state === "failed" || state === "rejected" || state === "recovery_required")
-    return `${base} console-badge-bad`;
-  if (TERMINAL_STATES.has(state)) return base;
+  if (phase === "exited") {
+    if (outcome === "completed") return `${base} console-badge-ok`;
+    if (outcome === "failed" || outcome === "rejected") return `${base} console-badge-bad`;
+    return base;
+  }
   return `${base} console-badge-active`;
 }
 
 /** Accordion row: one execution, expanding inline into its event timeline. */
 export function ExecutionList(props: {
   executions: ExecutionView[];
-  eventsFor(executionId: string): ClientEvent[];
+  framesFor(executionId: string): ExecutionFrame[];
   selectedId: string | null;
   onSelect(id: string | null): void;
 }): ReactElement {
@@ -394,7 +398,7 @@ export function ExecutionList(props: {
     <ul className="console-exec-list">
       {props.executions.map((view) => {
         const open = props.selectedId === view.executionId;
-        const promptText = promptOf(props.eventsFor(view.executionId));
+        const promptText = view.prompt ?? promptOf(props.framesFor(view.executionId));
         return (
           <li
             key={view.executionId}
@@ -416,15 +420,17 @@ export function ExecutionList(props: {
                   <span className="console-exec-prompt">{promptText}</span>
                 ) : null}
               </span>
-              <span className={stateBadgeClass(view.state)}>{view.state}</span>
+              <span className={stateBadgeClass(view.phase, view.outcome)}>
+                {view.phase}{view.outcome ? `·${view.outcome}` : ""}
+              </span>
               <span className="console-exec-time">
                 {formatTime(view.lastOccurredAt)}
               </span>
-              <span className="console-exec-count">{view.eventCount} 事件</span>
+              <span className="console-exec-count">{view.frameCount} 帧</span>
             </button>
             {open ? (
               <div className="console-exec-body">
-                <ExecutionDetail events={props.eventsFor(view.executionId)} />
+                <ExecutionDetail frames={props.framesFor(view.executionId)} />
               </div>
             ) : null}
           </li>
@@ -434,10 +440,11 @@ export function ExecutionList(props: {
   );
 }
 
-/** The user prompt carried on the received event, trimmed for row display. */
-function promptOf(events: ClientEvent[]): string | null {
-  for (const event of events) {
-    const value = event.payload?.prompt;
+/** The user prompt carried on the projected status, trimmed for row display. */
+function promptOf(frames: ExecutionFrame[]): string | null {
+  for (const frame of frames) {
+    if (frame.kind !== "status") continue;
+    const value = frame.status.prompt;
     if (typeof value === "string" && value.trim()) {
       const text = value.trim();
       return text.length > 80 ? `${text.slice(0, 80)}…` : text;
@@ -446,15 +453,24 @@ function promptOf(events: ClientEvent[]): string | null {
   return null;
 }
 
-/** The runtime-reported session id (e.g. codex thread id) from the init event,
- * when the run has one. Lets an operator resume the vendor thread in the
- * vendor's own TUI. */
-function runtimeSessionIdOf(events: ClientEvent[]): string | null {
-  for (const event of events) {
-    const value = event.payload?.runtimeSessionId;
-    if (typeof value === "string" && value) return value;
+/** The runtime-reported session id (e.g. codex thread id) — it rides the
+ * session ephemeral on journal frames and the projected status once known.
+ * Lets an operator resume the vendor thread in the vendor's own TUI. */
+function runtimeSessionIdOf(frames: ExecutionFrame[]): string | null {
+  let fromStatus: string | null = null;
+  for (const frame of frames) {
+    if (frame.kind === "status") {
+      if (typeof frame.status.runtimeSessionId === "string" && frame.status.runtimeSessionId) {
+        fromStatus = frame.status.runtimeSessionId;
+      }
+      continue;
+    }
+    const session = frame.ephemerals?.session;
+    if (session && typeof session.runtimeSessionId === "string" && session.runtimeSessionId) {
+      return session.runtimeSessionId;
+    }
   }
-  return null;
+  return fromStatus;
 }
 
 function SessionIdRow(props: { sessionId: string }): ReactElement {
@@ -483,28 +499,26 @@ function SessionIdRow(props: { sessionId: string }): ReactElement {
 }
 
 export function ExecutionDetail(props: {
-  events: ClientEvent[];
+  frames: ExecutionFrame[];
 }): ReactElement {
-  const sessionId = runtimeSessionIdOf(props.events);
+  const sessionId = runtimeSessionIdOf(props.frames);
   return (
     <div className="console-exec-detail">
       {sessionId ? <SessionIdRow sessionId={sessionId} /> : null}
       <ol className="console-timeline">
-        {props.events.map((event) => (
-          <li key={`${event.executionId}:${event.eventSeq}`}>
+        {props.frames.map((frame) => (
+          <li key={`${frame.executionId}:${frame.eventSeq}`}>
             <span className="console-timeline-time">
-              {formatTime(event.occurredAt)}
+              {formatTime(frame.occurredAt)}
             </span>
-            <span className={stateBadgeClass(event.type)}>
-              {eventBadgeLabel(event)}
+            <span className={stateBadgeClass(frame.kind === "status" ? frame.status.phase : "working")}>
+              {frameBadgeLabel(frame)}
             </span>
-            <span className="console-timeline-seq">#{event.eventSeq}</span>
-            {event.payload !== undefined ? (
-              <details className="console-payload">
-                <summary>payload</summary>
-                <pre>{JSON.stringify(event.payload, null, 2)}</pre>
-              </details>
-            ) : null}
+            <span className="console-timeline-seq">#{frame.eventSeq}</span>
+            <details className="console-payload">
+              <summary>payload</summary>
+              <pre>{JSON.stringify(frame.kind === "status" ? frame.status : { rows: frame.rows, ...(frame.ephemerals ? { ephemerals: frame.ephemerals } : {}) }, null, 2)}</pre>
+            </details>
           </li>
         ))}
       </ol>
@@ -1020,11 +1034,11 @@ export function ConsoleApp({
     string | null
   >(null);
 
-  const events = snapshot?.events ?? [];
-  const executions = deriveExecutions(events);
+  const frames = snapshot?.frames ?? [];
+  const executions = deriveExecutions(frames);
   const selectedEvents =
     selectedExecutionId !== null
-      ? eventsForExecution(events, selectedExecutionId)
+      ? framesForExecution(frames, selectedExecutionId)
       : null;
   const sectionTitle: Record<ConsoleSection, string> = {
     plugins: "插件 & Skills",
@@ -1078,7 +1092,7 @@ export function ConsoleApp({
             <h3 className="console-panel-title">历史会话</h3>
             <ExecutionList
               executions={executions}
-              eventsFor={(id) => eventsForExecution(events, id)}
+              framesFor={(id) => framesForExecution(frames, id)}
               selectedId={selectedEvents !== null ? selectedExecutionId : null}
               onSelect={setSelectedExecutionId}
             />

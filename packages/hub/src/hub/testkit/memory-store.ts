@@ -1,5 +1,5 @@
 import type {
-  ClientEvent,
+  ExecutionFrame,
   InventoryReport,
   PluginSyncAcknowledgement,
 } from "../../protocol/index.js";
@@ -30,7 +30,7 @@ export type MemoryHubSnapshot<Principal> = {
   /** Test-only process memory. It is intentionally lost on process restart. */
   clients: Array<MemoryClient<Principal>>;
   offers: Array<MemoryOffer<Principal>>;
-  events: ClientEvent[];
+  frames: ExecutionFrame[];
   seenEventSequences: Array<[string, number[]]>;
   watermarks: Record<string, number>;
   inventory: Array<[string, InventoryReport]>;
@@ -40,14 +40,6 @@ export type MemoryHubSnapshot<Principal> = {
 export type MemoryHubClient = Omit<MemoryClient<unknown>, "principal"> & {
   pendingOutboxCount: number;
 };
-
-const TERMINAL_EVENT_TYPES = new Set([
-  "done",
-  "failed",
-  "cancelled",
-  "recovery_required",
-  "rejected",
-]);
 
 /**
  * A deliberately volatile HubStore adapter for protocol tests only.
@@ -59,7 +51,7 @@ const TERMINAL_EVENT_TYPES = new Set([
 export class MemoryHubStore<Principal> implements HubStore<Principal> {
   private readonly clients = new Map<string, MemoryClient<Principal>>();
   private offers: Array<MemoryOffer<Principal>> = [];
-  private readonly events = new Map<string, ClientEvent>();
+  private readonly events = new Map<string, ExecutionFrame>();
   private readonly seenEventSequences = new Map<string, Set<number>>();
   private readonly watermarks = new Map<string, number>();
   private readonly inventory = new Map<string, InventoryReport>();
@@ -143,34 +135,41 @@ export class MemoryHubStore<Principal> implements HubStore<Principal> {
   ): Promise<HubEventIngestResult> {
     this.assertClient(input.principal, input.clientId);
     const result: HubEventIngestResult = {};
-    for (const event of input.events) {
-      const seen = this.seenEventSequences.get(event.executionId) ?? new Set();
-      this.seenEventSequences.set(event.executionId, seen);
-      const key = `${event.executionId}:${event.eventSeq}`;
-      if (!seen.has(event.eventSeq)) {
-        seen.add(event.eventSeq);
-        this.events.set(key, event);
+    for (const frame of input.frames) {
+      const seen = this.seenEventSequences.get(frame.executionId) ?? new Set();
+      this.seenEventSequences.set(frame.executionId, seen);
+      const key = `${frame.executionId}:${frame.eventSeq}`;
+      if (!seen.has(frame.eventSeq)) {
+        seen.add(frame.eventSeq);
+        this.events.set(key, frame);
       }
-      let watermark = this.watermarks.get(event.executionId) ?? 0;
+      let watermark = this.watermarks.get(frame.executionId) ?? 0;
       while (seen.has(watermark + 1)) watermark += 1;
-      this.watermarks.set(event.executionId, watermark);
-      result[event.executionId] = watermark;
-      if (event.eventSeq <= watermark && event.type === "received") {
+      this.watermarks.set(frame.executionId, watermark);
+      result[frame.executionId] = watermark;
+      const stored = frame.eventSeq <= watermark;
+      if (stored && this.seenEventSequences.get(frame.executionId)!.size === 1) {
+        // First stored frame: the client proved it took the command, so the
+        // run offer retires (delivery done, execution now lives downstream).
         this.offers = this.offers.filter(
           (offer) =>
             !(
               offer.connectionKey === this.clientKey(input.clientId) &&
-              offer.command.executionId === event.executionId &&
+              offer.command.executionId === frame.executionId &&
               offer.command.kind !== "cancel"
             ),
         );
       }
-      if (event.eventSeq <= watermark && TERMINAL_EVENT_TYPES.has(event.type)) {
+      if (
+        stored &&
+        frame.kind === "status" &&
+        frame.status.phase === "exited"
+      ) {
         this.offers = this.offers.filter(
           (offer) =>
             !(
               offer.connectionKey === this.clientKey(input.clientId) &&
-              offer.command.executionId === event.executionId &&
+              offer.command.executionId === frame.executionId &&
               offer.command.kind === "cancel"
             ),
         );
@@ -215,7 +214,7 @@ export class MemoryHubStore<Principal> implements HubStore<Principal> {
     );
   }
 
-  listEvents(executionId?: string): ClientEvent[] {
+  listFrames(executionId?: string): ExecutionFrame[] {
     return [...this.events.values()].filter(
       (event) => !executionId || event.executionId === executionId,
     );
@@ -225,7 +224,7 @@ export class MemoryHubStore<Principal> implements HubStore<Principal> {
     return {
       clients: [...this.clients.values()].map((client) => ({ ...client })),
       offers: this.offers.map((offer) => ({ ...offer })),
-      events: this.listEvents().map((event) => ({ ...event })),
+      frames: this.listFrames().map((frame) => ({ ...frame })),
       seenEventSequences: [...this.seenEventSequences.entries()].map(
         ([executionId, sequences]) => [executionId, [...sequences]],
       ),
@@ -244,8 +243,8 @@ export class MemoryHubStore<Principal> implements HubStore<Principal> {
     );
     this.offers = snapshot.offers.map((offer) => ({ ...offer }));
     this.events.clear();
-    snapshot.events.forEach((event) =>
-      this.events.set(`${event.executionId}:${event.eventSeq}`, { ...event }),
+    snapshot.frames.forEach((frame) =>
+      this.events.set(`${frame.executionId}:${frame.eventSeq}`, { ...frame }),
     );
     this.seenEventSequences.clear();
     snapshot.seenEventSequences.forEach(([executionId, sequences]) =>
@@ -276,7 +275,7 @@ export class MemoryHubStore<Principal> implements HubStore<Principal> {
       clientId,
       connectionKey: `memory:${this.nextConnectionKey++}:${clientId}`,
       principal,
-      protocolVersion: 2,
+      protocolVersion: 3,
       lastSeen: Date.now(),
     };
     this.clients.set(clientId, client);

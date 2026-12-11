@@ -1,12 +1,12 @@
 import { bridgeLog } from "../logger.js";
 import {
-  encodeClientEventBatch,
+  encodeExecutionFrameBatch,
   encodeClientHello,
   encodeInventoryReport,
   encodePluginSyncAcknowledgement,
   parseHubDownlink,
   parseHubEventAcknowledgement,
-  type ClientEvent,
+  type ExecutionFrame,
   type InventoryReport,
   type PluginSyncAcknowledgement,
 } from "../protocol/index.js";
@@ -130,8 +130,8 @@ export class WsClientTransport implements ClientTransport {
     this.connectSocket();
   }
 
-  async push(events: ClientEvent[]): Promise<Record<string, number>> {
-    const task = this.pushTail.then(() => this.pushOne(events));
+  async push(frames: ExecutionFrame[]): Promise<Record<string, number>> {
+    const task = this.pushTail.then(() => this.pushOne(frames));
     this.pushTail = task.then(
       () => undefined,
       () => undefined,
@@ -289,7 +289,7 @@ export class WsClientTransport implements ClientTransport {
   }
 
   private async pushOne(
-    events: ClientEvent[],
+    frames: ExecutionFrame[],
   ): Promise<Record<string, number>> {
     const socket = this.socket;
     if (!socket || socket.readyState !== WS_OPEN) {
@@ -299,7 +299,7 @@ export class WsClientTransport implements ClientTransport {
       throw new Error("Event acknowledgement is already pending");
     }
 
-    const payload = JSON.stringify(encodeClientEventBatch(events));
+    const payload = JSON.stringify(encodeExecutionFrameBatch(frames));
     return new Promise<Record<string, number>>((resolve, reject) => {
       this.pendingAcknowledgement = { resolve, reject };
       try {

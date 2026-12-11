@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmSync } from "node:fs";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import {
   prepareExecutionWorkspace,
   projectDirectorySuffix,
@@ -135,8 +135,11 @@ describe("session recorder", () => {
     dir = mkdtempSync(path.join(tmpdir(), "allinai-recorder-"));
     const sessionDir = path.join(dir, "sessions", "exec-1");
     const fake = fakeRunner([
-      { type: "init", payload: { runtimeSessionId: "s1" } },
-      { type: "text_delta", payload: { text: "skip me" } },
+      { type: "session", payload: { runtimeSessionId: "s1" } },
+      // An unsettled message row: the recorder mirrors a state timeline, so
+      // the streaming revision is skipped and only the settled row lands.
+      { type: "row", payload: { item: { itemId: "msg-1", turn: "t1", revision: 1, observedAt: 0, body: { kind: "message", role: "assistant", text: "streaming…" } } } },
+      { type: "row", payload: { item: { itemId: "msg-1", turn: "t1", revision: 2, observedAt: 0, settled: true, body: { kind: "message", role: "assistant", text: "settled" } } } },
       { type: "done", payload: { sessionId: "s1" } },
     ]);
     const recorder = new SessionRecorder();
@@ -152,14 +155,15 @@ describe("session recorder", () => {
     }
     await recorder.drain("exec-1");
 
-    const events = readFileSync(path.join(sessionDir, "events.jsonl"), "utf8")
+    const records = readFileSync(path.join(sessionDir, "events.jsonl"), "utf8")
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { type: string });
-    // init mirrors as a progress frame; deltas are skipped; done is terminal.
+      .map((line) => JSON.parse(line) as { event: { type: string } });
+    // The session record mirrors the normalized runtime stream itself: the
+    // unsettled message revision is skipped; session/done land verbatim.
     assert.deepEqual(
-      events.map((event) => event.type),
-      ["progress", "done"],
+      records.map((record) => record.event.type),
+      ["session", "row", "done"],
     );
     const summary = JSON.parse(
       readFileSync(path.join(sessionDir, "session.json"), "utf8"),

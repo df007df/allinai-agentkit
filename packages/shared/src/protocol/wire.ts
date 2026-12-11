@@ -1,13 +1,16 @@
 import {
-  CLIENT_EVENT_CONTENT_TYPES,
-  CLIENT_EVENT_TYPES,
   CLIENT_RUNTIME_IDS,
+  EXECUTION_OUTCOMES,
+  EXECUTION_PHASES,
   type AgentInput,
   type ClientCommand,
-  type ClientEvent,
-  type ClientEventBatch,
-  type ClientEventContentType,
-  type ClientEventType,
+  type ExecutionEphemerals,
+  type ExecutionFrame,
+  type ExecutionFrameBatch,
+  type ExecutionOutcome,
+  type ExecutionPhase,
+  type ExecutionRow,
+  type ProjectedExecutionStatus,
   type HubDownlink,
   type InventoryReport,
   type PlatformInventoryEntry,
@@ -20,7 +23,7 @@ import {
 } from "./types.js";
 
 /** Shared Hub ↔ Agent Client protocol identity. */
-export const AGENT_CLIENT_PROTOCOL_VERSION = 2;
+export const AGENT_CLIENT_PROTOCOL_VERSION = 4;
 
 const CAPABILITY_SHELL_FIELDS = ["command", "argv", "shell"] as const;
 
@@ -51,20 +54,148 @@ function isRuntimeId(value: unknown): value is RuntimeId {
   );
 }
 
-function isClientEventType(value: unknown): value is ClientEventType {
+function isExecutionPhase(value: unknown): value is ExecutionPhase {
   return (
     typeof value === "string" &&
-    CLIENT_EVENT_TYPES.includes(value as ClientEventType)
+    EXECUTION_PHASES.includes(value as ExecutionPhase)
   );
 }
 
-function isClientEventContentType(
-  value: unknown,
-): value is ClientEventContentType {
+function isExecutionOutcome(value: unknown): value is ExecutionOutcome {
   return (
     typeof value === "string" &&
-    CLIENT_EVENT_CONTENT_TYPES.includes(value as ClientEventContentType)
+    EXECUTION_OUTCOMES.includes(value as ExecutionOutcome)
   );
+}
+
+function isExecutionRow(value: unknown): value is ExecutionRow {
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyKeys(value, ["itemId", "turn", "revision", "observedAt", "settled", "body"]) ||
+    !isNonEmptyString(value.itemId) ||
+    !isNonEmptyString(value.turn) ||
+    !isNonNegativeInteger(value.revision) ||
+    typeof value.observedAt !== "number" ||
+    !isPlainObject(value.body)
+  )
+    return false;
+  if (Object.hasOwn(value, "settled") && value.settled !== true) return false;
+  return true;
+}
+
+function isProjectedStatus(value: unknown): value is ProjectedExecutionStatus {
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyKeys(value, [
+      "phase",
+      "outcome",
+      "reason",
+      "prompt",
+      "runtime",
+      "toolName",
+      "approvalRequestId",
+      "policyApproval",
+      "runtimeSessionId",
+    ]) ||
+    !isExecutionPhase(value.phase)
+  )
+    return false;
+  if (Object.hasOwn(value, "outcome")) {
+    if (!isExecutionOutcome(value.outcome)) return false;
+    if (value.phase !== "exited") return false;
+  }
+  for (const key of ["reason", "prompt", "toolName", "approvalRequestId", "runtimeSessionId"] as const) {
+    if (Object.hasOwn(value, key) && !isNonEmptyString(value[key])) return false;
+  }
+  if (Object.hasOwn(value, "runtime") && !isRuntimeId(value.runtime)) return false;
+  if (Object.hasOwn(value, "policyApproval")) {
+    const gate = value.policyApproval;
+    if (
+      !isPlainObject(gate) ||
+      !hasOnlyKeys(gate, ["runtime", "prompt"]) ||
+      !isRuntimeId(gate.runtime) ||
+      typeof gate.prompt !== "string"
+    )
+      return false;
+  }
+  return true;
+}
+
+function isExecutionEphemerals(value: unknown): value is ExecutionEphemerals {
+  if (!isPlainObject(value)) return false;
+  if (!hasOnlyKeys(value, ["session", "usage", "activity"])) return false;
+  if (Object.hasOwn(value, "session")) {
+    const session = value.session;
+    if (
+      !isPlainObject(session) ||
+      !hasOnlyKeys(session, ["runtimeSessionId", "resumed", "cwd", "model"]) ||
+      !isNonEmptyString(session.runtimeSessionId)
+    )
+      return false;
+    if (Object.hasOwn(session, "resumed") && typeof session.resumed !== "boolean") return false;
+  }
+  if (Object.hasOwn(value, "usage")) {
+    const usage = value.usage;
+    if (
+      !isPlainObject(usage) ||
+      !hasOnlyKeys(usage, ["inputTokens", "outputTokens"]) ||
+      !isNonNegativeInteger(usage.inputTokens) ||
+      !isNonNegativeInteger(usage.outputTokens)
+    )
+      return false;
+  }
+  if (Object.hasOwn(value, "activity")) {
+    const activity = value.activity;
+    if (!isPlainObject(activity) || !hasOnlyKeys(activity, ["text"]) || typeof activity.text !== "string")
+      return false;
+  }
+  return Object.keys(value).length > 0;
+}
+
+export function parseExecutionFrame(value: unknown): ExecutionFrame | null {
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyKeys(value, [
+      "executionId",
+      "eventSeq",
+      "kind",
+      "occurredAt",
+      "rows",
+      "ephemerals",
+      "status",
+    ]) ||
+    !isNonEmptyString(value.executionId) ||
+    !isNonNegativeInteger(value.eventSeq) ||
+    !isNonEmptyString(value.occurredAt)
+  )
+    return null;
+  if (value.kind === "journal") {
+    if (!Array.isArray(value.rows) || value.rows.some((row) => !isExecutionRow(row)))
+      return null;
+    const common = {
+      executionId: value.executionId,
+      eventSeq: value.eventSeq,
+      kind: "journal" as const,
+      occurredAt: value.occurredAt,
+      rows: value.rows as ExecutionRow[],
+    };
+    if (Object.hasOwn(value, "ephemerals")) {
+      if (!isExecutionEphemerals(value.ephemerals)) return null;
+      return { ...common, ephemerals: value.ephemerals };
+    }
+    return common;
+  }
+  if (value.kind === "status") {
+    if (!isProjectedStatus(value.status)) return null;
+    return {
+      executionId: value.executionId,
+      eventSeq: value.eventSeq,
+      kind: "status",
+      occurredAt: value.occurredAt,
+      status: value.status,
+    };
+  }
+  return null;
 }
 
 function isPluginConfig(value: unknown): value is PluginConfig {
@@ -227,67 +358,29 @@ export function parseClientCommand(value: unknown): ClientCommand | null {
   return null;
 }
 
-export function parseClientEvent(value: unknown): ClientEvent | null {
+export function parseExecutionFrameBatch(value: unknown): ExecutionFrame[] | null {
   if (
     !isPlainObject(value) ||
-    !hasOnlyKeys(value, [
-      "executionId",
-      "eventSeq",
-      "type",
-      "eventType",
-      "payload",
-      "occurredAt",
-    ]) ||
-    !isNonEmptyString(value.executionId) ||
-    !isNonNegativeInteger(value.eventSeq) ||
-    !isClientEventType(value.type) ||
-    !isNonEmptyString(value.occurredAt)
+    !hasOnlyKeys(value, ["type", "frames"]) ||
+    value.type !== "frame.push" ||
+    !Array.isArray(value.frames)
   )
     return null;
-  // eventType is the content dimension and only meaningful on progress.
-  if (Object.hasOwn(value, "eventType")) {
-    if (!isClientEventContentType(value.eventType)) return null;
-    if (value.type !== "progress") return null;
-  }
-  const common = {
-    executionId: value.executionId,
-    eventSeq: value.eventSeq,
-    type: value.type,
-    ...(Object.hasOwn(value, "eventType")
-      ? { eventType: value.eventType as ClientEventContentType }
-      : {}),
-    occurredAt: value.occurredAt,
-  };
-  if (Object.hasOwn(value, "payload")) {
-    if (!isPlainObject(value.payload)) return null;
-    return { ...common, payload: value.payload };
-  }
-  return common;
-}
-
-export function parseClientEventBatch(value: unknown): ClientEvent[] | null {
-  if (
-    !isPlainObject(value) ||
-    !hasOnlyKeys(value, ["type", "events"]) ||
-    value.type !== "event.push" ||
-    !Array.isArray(value.events)
-  )
-    return null;
-  const events: ClientEvent[] = [];
-  for (const event of value.events) {
-    const parsed = parseClientEvent(event);
+  const frames: ExecutionFrame[] = [];
+  for (const frame of value.frames) {
+    const parsed = parseExecutionFrame(frame);
     if (!parsed) return null;
-    events.push(parsed);
+    frames.push(parsed);
   }
-  return events;
+  return frames;
 }
 
-export function encodeClientEventBatch(
-  events: ClientEvent[],
-): ClientEventBatch {
-  const parsed = parseClientEventBatch({ type: "event.push", events });
-  if (!parsed) throw new TypeError("Invalid ClientEvent batch");
-  return { type: "event.push", events: parsed };
+export function encodeExecutionFrameBatch(
+  frames: ExecutionFrame[],
+): ExecutionFrameBatch {
+  const parsed = parseExecutionFrameBatch({ type: "frame.push", frames });
+  if (!parsed) throw new TypeError("Invalid execution frame batch");
+  return { type: "frame.push", frames: parsed };
 }
 
 export type ClientHello = {

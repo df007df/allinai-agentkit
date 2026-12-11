@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { decideCapability, type CapabilityLocalPolicy } from "./policy.js";
 import type { ShellCapability } from "./types.js";
 import type { InstalledPlugin } from "../plugins/types.js";

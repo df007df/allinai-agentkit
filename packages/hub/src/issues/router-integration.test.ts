@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { CONSOLE_ISSUES_PATH, CONSOLE_ISSUE_INBOX_PATH } from "../routes.js";
 import { createConsoleRouter, createConsoleRuntime } from "../console/runtime.js";
 

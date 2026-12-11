@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import {
   AGENT_CLIENT_PROTOCOL_VERSION,
-  CLIENT_EVENT_CONTENT_TYPES,
-  CLIENT_EVENT_TYPES,
   CLIENT_RUNTIME_IDS,
-  encodeClientEventBatch,
+  EXECUTION_OUTCOMES,
+  EXECUTION_PHASES,
+  encodeExecutionFrameBatch,
   encodeClientHello,
   encodeInventoryReport,
   encodePluginSyncAcknowledgement,
   parseClientCommand,
-  parseClientEvent,
-  parseClientEventBatch,
+  parseExecutionFrame,
+  parseExecutionFrameBatch,
   parseClientHello,
   parseHubDownlink,
   parseHubEventAcknowledgement,
@@ -35,25 +35,25 @@ describe("agent-client protocol export boundary", () => {
     assert.deepEqual(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
       }),
       {
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
       },
     );
     assert.deepEqual(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
         name: "MacBook Pro",
       }),
       {
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
         name: "MacBook Pro",
       },
@@ -62,20 +62,20 @@ describe("agent-client protocol export boundary", () => {
     assert.deepEqual(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
         name: "  ",
       }),
       {
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
       },
     );
     assert.equal(
       parseClientHello({
         type: "client.hello",
-        protocolVersion: 2,
+        protocolVersion: 4,
         clientId: "client-1",
         nickname: "nope",
       }),
@@ -89,14 +89,22 @@ describe("agent-client protocol export boundary", () => {
       },
     );
     assert.deepEqual(
-      parseClientEventBatch({
-        type: "event.push",
-        events: [
+      parseExecutionFrameBatch({
+        type: "frame.push",
+        frames: [
           {
             executionId: "execution-1",
             eventSeq: 3,
-            type: "progress",
-            payload: { percent: 50 },
+            kind: "journal",
+            rows: [
+              {
+                itemId: "item_1",
+                turn: "turn-1",
+                revision: 1,
+                observedAt: 0,
+                body: { kind: "tool-call", name: "bash", state: "completed" },
+              },
+            ],
             occurredAt: "2026-09-18T00:00:00.000Z",
           },
         ],
@@ -105,77 +113,100 @@ describe("agent-client protocol export boundary", () => {
         {
           executionId: "execution-1",
           eventSeq: 3,
-          type: "progress",
-          payload: { percent: 50 },
+          kind: "journal",
+          rows: [
+            {
+              itemId: "item_1",
+              turn: "turn-1",
+              revision: 1,
+              observedAt: 0,
+              body: { kind: "tool-call", name: "bash", state: "completed" },
+            },
+          ],
           occurredAt: "2026-09-18T00:00:00.000Z",
         },
       ],
     );
     assert.deepEqual(
-      parseClientEvent({
+      parseExecutionFrame({
         executionId: "execution-1",
         eventSeq: 3,
-        type: "progress",
+        kind: "status",
+        status: { phase: "working" },
         occurredAt: "2026-09-18T00:00:00.000Z",
       }),
       {
         executionId: "execution-1",
         eventSeq: 3,
-        type: "progress",
+        kind: "status",
+        status: { phase: "working" },
         occurredAt: "2026-09-18T00:00:00.000Z",
       },
     );
   });
 
-  it("parses progress events with the top-level eventType content dimension", () => {
-    assert.deepEqual(
-      parseClientEvent({
-        executionId: "execution-1",
-        eventSeq: 4,
-        type: "progress",
-        eventType: "tool",
-        payload: { item: { id: "item_1", type: "command_execution" } },
-        occurredAt: "2026-09-23T22:41:50.102Z",
-      }),
-      {
-        executionId: "execution-1",
-        eventSeq: 4,
-        type: "progress",
-        eventType: "tool",
-        payload: { item: { id: "item_1", type: "command_execution" } },
-        occurredAt: "2026-09-23T22:41:50.102Z",
-      },
-    );
-    for (const contentType of CLIENT_EVENT_CONTENT_TYPES) {
+  it("parses status frames with the full projected lifecycle values", () => {
+    for (const phase of EXECUTION_PHASES) {
       assert.ok(
-        parseClientEvent({
+        parseExecutionFrame({
           executionId: "execution-1",
           eventSeq: 5,
-          type: "progress",
-          eventType: contentType,
+          kind: "status",
+          status: { phase },
           occurredAt: "2026-09-23T22:41:50.102Z",
         }),
       );
     }
+    for (const outcome of EXECUTION_OUTCOMES) {
+      assert.ok(
+        parseExecutionFrame({
+          executionId: "execution-1",
+          eventSeq: 6,
+          kind: "status",
+          status: { phase: "exited", outcome },
+          occurredAt: "2026-09-23T22:41:50.102Z",
+        }),
+      );
+    }
+    // Outcomes are exited-only.
+    assert.equal(
+      parseExecutionFrame({
+        executionId: "execution-1",
+        eventSeq: 7,
+        kind: "status",
+        status: { phase: "working", outcome: "completed" },
+        occurredAt: "2026-09-23T22:41:50.102Z",
+      }),
+      null,
+    );
   });
 
-  it("rejects eventType on non-progress events and unknown content types", () => {
+  it("rejects unknown phases, malformed rows, and unknown kinds", () => {
     assert.equal(
-      parseClientEvent({
+      parseExecutionFrame({
         executionId: "execution-1",
-        eventSeq: 6,
-        type: "done",
-        eventType: "tool",
+        eventSeq: 8,
+        kind: "status",
+        status: { phase: "received" },
         occurredAt: "2026-09-23T22:41:50.102Z",
       }),
       null,
     );
     assert.equal(
-      parseClientEvent({
+      parseExecutionFrame({
         executionId: "execution-1",
-        eventSeq: 7,
-        type: "progress",
-        eventType: "item.completed",
+        eventSeq: 9,
+        kind: "journal",
+        rows: [{ itemId: "x" }],
+        occurredAt: "2026-09-23T22:41:50.102Z",
+      }),
+      null,
+    );
+    assert.equal(
+      parseExecutionFrame({
+        executionId: "execution-1",
+        eventSeq: 10,
+        kind: "progress",
         occurredAt: "2026-09-23T22:41:50.102Z",
       }),
       null,
@@ -217,19 +248,20 @@ describe("agent-client protocol export boundary", () => {
         parseClientHello,
       ],
       [
-        "malformed event",
+        "malformed frame",
         {
-          type: "event.push",
-          events: [
+          type: "frame.push",
+          frames: [
             {
               executionId: "execution-1",
               eventSeq: -1,
-              type: "progress",
+              kind: "status",
+              status: { phase: "working" },
               occurredAt: "now",
             },
           ],
         },
-        parseClientEventBatch,
+        parseExecutionFrameBatch,
       ],
       [
         "malformed command",
@@ -356,15 +388,16 @@ describe("agent-client protocol export boundary", () => {
     assert.equal(hello.protocolVersion, AGENT_CLIENT_PROTOCOL_VERSION);
     assert.deepEqual(parseClientHello(hello), hello);
 
-    const events = encodeClientEventBatch([
+    const frames = encodeExecutionFrameBatch([
       {
         executionId: "execution-1",
         eventSeq: 3,
-        type: "progress",
+        kind: "journal",
+        rows: [],
         occurredAt: "2026-09-18T00:00:00.000Z",
       },
     ]);
-    assert.deepEqual(parseClientEventBatch(events), events.events);
+    assert.deepEqual(parseExecutionFrameBatch(frames), frames.frames);
     assert.deepEqual(
       parseHubEventAcknowledgement({
         type: "event.ack",
@@ -424,16 +457,16 @@ describe("agent-client protocol export boundary", () => {
   it("keeps the wire compatibility export observably identical", () => {
     const compatibilityExports = {
       AGENT_CLIENT_PROTOCOL_VERSION,
-      CLIENT_EVENT_CONTENT_TYPES,
-      CLIENT_EVENT_TYPES,
+      EXECUTION_OUTCOMES,
+      EXECUTION_PHASES,
       CLIENT_RUNTIME_IDS,
-      encodeClientEventBatch,
+      encodeExecutionFrameBatch,
       encodeClientHello,
       encodeInventoryReport,
       encodePluginSyncAcknowledgement,
       parseClientCommand,
-      parseClientEvent,
-      parseClientEventBatch,
+      parseExecutionFrame,
+      parseExecutionFrameBatch,
       parseClientHello,
       parseHubDownlink,
       parseHubEventAcknowledgement,

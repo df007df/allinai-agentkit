@@ -1,6 +1,6 @@
 import type {
   ClientCommand,
-  ClientEvent,
+  ExecutionFrame,
   InventoryReport,
   PluginConfig,
   PluginSyncAcknowledgement,
@@ -25,7 +25,7 @@ export type ClientTransportHandlers = {
  */
 export type ClientTransport = {
   connect(handlers: ClientTransportHandlers): Promise<void>;
-  push(events: ClientEvent[]): Promise<Record<string, number>>;
+  push(frames: ExecutionFrame[]): Promise<Record<string, number>>;
   /** Optional while older Hubs ignore plugin desired-state acknowledgements. */
   reportPluginSync?(acknowledgement: PluginSyncAcknowledgement): Promise<void>;
   /** Optional while older Hubs tolerate missing inventory reports. */

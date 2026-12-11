@@ -24,12 +24,6 @@ import {
 } from "../logger.js";
 import { resolveAgentPaths, type AgentPaths } from "../paths.js";
 import { renderManualMarkdown, cliManual } from "./docs.js";
-import { readCodexHookTrustStatus } from "../codex-hooks-trust.js";
-import {
-  startToolApprovalHttpBridge,
-  ToolApprovalDecisionMap,
-  type ToolApprovalHttpBridge,
-} from "../control-http.js";
 import { PluginManager } from "../plugins/manager.js";
 import { installSystemPlugin, systemPluginConfig } from "../plugins/system-plugin.js";
 import { parsePluginManifest } from "../plugins/manifest.js";
@@ -93,8 +87,6 @@ export type LocalAgentDaemon = {
   close(): Promise<void>;
   /** Resolves after an OS shutdown signal. Kept injectable so CLI tests never hang. */
   wait(): Promise<void>;
-  /** Loopback URL of the tool-approval hook bridge, or null when absent. */
-  toolApprovalBridgeUrl: string | null;
 };
 
 export type UserServiceInput = {
@@ -148,11 +140,6 @@ export type LocalAgentDaemonOptions = {
     clientId: string;
   }) => ClientTransport;
   createRunner?: () => RunnerManager;
-  /**
-   * Test seam for the loopback HTTP bridge that the Codex PreToolUse hook
-   * posts approvals to; replacing it keeps daemon tests off the network.
-   */
-  startToolApprovalBridge?: typeof startToolApprovalHttpBridge;
   loadConfig?: (paths: Pick<AgentPaths, "configFile">) => AgentConfig;
   /** Same shape as RunCliOptions.probeRuntimes; backs the inventory provider. */
   probeRuntimes?: () => Promise<RuntimeProbeResult[]>;
@@ -984,7 +971,6 @@ export async function runCli(
         config: config ? "ok" : "invalid",
         paired,
         runtimes: probes.map(({ id, probe }) => ({ id, ...probe })),
-        codexHookTrust: readCodexHookTrustStatus(),
         ...(configError ? { configError } : {}),
       };
       emit(output, write, report);
@@ -1223,7 +1209,6 @@ export async function createLocalAgentDaemon(
   let store: ClientStateStore | null = null;
   let supervisor: ClientSupervisor | null = null;
   let runner: RunnerManager | null = null;
-  let approvalBridge: ToolApprovalHttpBridge | null = null;
   let logging: Promise<void> = Promise.resolve();
   let closed = false;
   let resolveShutdown: (() => void) | null = null;
@@ -1436,50 +1421,12 @@ export async function createLocalAgentDaemon(
       warn: (tag, message, meta) =>
         writeLog("warn", { level: "warn", tag, message, ...meta }),
     });
-    // Loopback HTTP bridge for the Codex PreToolUse hook. The bridge is a
-    // pure replay surface: it only echoes tool-approval decisions a human
-    // already made (console offer channel or the local control socket — both
-    // funnel through runner.respondToolApproval). The wrapped runner records
-    // each decision in a bounded map; a hook POST with no recorded decision
-    // denies fail-closed instead of auto-allowing (the old behavior leaked
-    // allows to any local process).
-    //
-    // The wrapper is created BEFORE ClientSupervisor captures the runner, so
-    // the supervisor's respondToolApproval path flows through it. Capability
-    // is decided on the BASE runner: IsolatedRunnerManager exposes these as
-    // prototype methods, which an object spread would drop from the wrapper.
-    const baseRunner = runner;
-    const approvalDecisions = new ToolApprovalDecisionMap();
-    // Set once the bridge exists; the wrapper wakes parked hook waiters so a
-    // console decision reaches the blocking hook POST immediately.
-    let notifyApprovalDecision:
-      | ((requestId: string, decision: { decision: "allow" | "deny"; reason?: string } | null) => void)
-      | null = null;
-    const supportsApprovalRelay =
-      typeof baseRunner.respondToolApproval === "function" &&
-      typeof baseRunner.ownerOfToolApproval === "function";
-    if (supportsApprovalRelay) {
-      runner = Object.create(baseRunner) as RunnerManager;
-      runner.respondToolApproval = (
-        executionId: string,
-        requestId: string,
-        decision: "allow" | "deny",
-        reason?: string,
-      ) => {
-        const recorded = { decision, ...(reason !== undefined ? { reason } : {}) };
-        approvalDecisions.record(requestId, decision, reason);
-        notifyApprovalDecision?.(requestId, recorded);
-        baseRunner.respondToolApproval?.(
-          executionId,
-          requestId,
-          decision,
-          reason,
-        );
-      };
-    }
+    // Tool approvals are in-band now: decisions made in the console (or
+    // through the local control socket) flow through
+    // supervisor.respondToolApproval straight into the runner, which routes
+    // them into the owning adapter's protocol reply path.
     // Session records: every run whose PlatformRunInput carries a sessionDir
     // mirrors its state timeline under projects/<project>/sessions/<id>.
-    // Wrapped after the approval relay so respondToolApproval stays intact.
     const sessionRecorder = new SessionRecorder();
     runner = sessionRecorder.wrapRunner(runner);
     supervisor = new ClientSupervisor({
@@ -1526,43 +1473,6 @@ export async function createLocalAgentDaemon(
       },
     });
     await supervisor.start();
-
-    // Loopback HTTP bridge for the Codex PreToolUse hook. The bridge is a
-    // pure replay surface: it only echoes tool-approval decisions a human
-    // already made (console offer channel or the local control socket — both
-    // funnel through runner.respondToolApproval). The wrapped runner records
-    // each decision in a bounded map; a hook POST with no recorded decision
-    // denies fail-closed instead of auto-allowing (the old behavior leaked
-    // allows to any local process).
-    if (supportsApprovalRelay) {
-      try {
-        approvalBridge = await (options.startToolApprovalBridge ??
-          startToolApprovalHttpBridge)({
-          resolveDecision: (requestId) => approvalDecisions.resolve(requestId),
-          // Hook-initiated approvals log at the bridge: the bridge is the
-          // only witness of the tool call itself. The human decision later
-          // lands through the normal respond_tool_approval path.
-          onRequestRegistered: (hookRequest) => {
-            bridgeLog.info("daemon", "tool_approval_hook_request", {
-              requestId: hookRequest.requestId,
-              platform: hookRequest.platform,
-              toolName: hookRequest.toolName,
-            });
-          },
-        });
-        const bridgeWithNotify = approvalBridge as typeof approvalBridge & {
-          notifyDecision?: NonNullable<typeof notifyApprovalDecision>;
-        };
-        notifyApprovalDecision =
-          bridgeWithNotify.notifyDecision ?? null;
-      } catch (error) {
-        // The bridge is an optional convenience for hook-based approvals; a
-        // listen failure (port taken, no loopback) must not fail daemon boot.
-        bridgeLog.warn("daemon", "tool_approval_bridge_unavailable", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
   } catch (error) {
     await server.close();
     store?.close();
@@ -1591,7 +1501,6 @@ export async function createLocalAgentDaemon(
         plugins: store!.listPluginStates(),
       };
     },
-    toolApprovalBridgeUrl: approvalBridge?.url ?? null,
     async sync() {
       await supervisor!.flush();
     },
@@ -1604,7 +1513,6 @@ export async function createLocalAgentDaemon(
       await supervisor!.shutdown();
       store!.close();
       await server.close();
-      await approvalBridge?.close();
       await logging;
     },
   };

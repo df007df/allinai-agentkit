@@ -4,14 +4,14 @@ import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import { setImmediate } from "node:timers/promises";
-import { test, type TestContext } from "node:test";
+import { onTestFinished, test, type TestContext } from "vitest";
 import { promisify } from "node:util";
 import { WebSocket } from "ws";
 import * as publicHub from "../hub.js";
 import { HUB_PATH_PREFIX } from "../routes.js";
 import type {
   ClientCommand,
-  ClientEvent,
+  ExecutionFrame,
   HubDownlink,
 } from "../protocol/index.js";
 import type {
@@ -32,7 +32,7 @@ const principal: Principal = { owner: "alice", secret: "never-on-wire" };
 const otherPrincipal: Principal = { owner: "bob", secret: "other-secret" };
 const hello = {
   type: "client.hello",
-  protocolVersion: 2,
+  protocolVersion: 4,
   clientId: "client-1",
 };
 const command = (id: string): ClientCommand => ({
@@ -49,7 +49,7 @@ class RecordingStore implements HubStore<Principal> {
   calls: Array<{ method: string; input: unknown }> = [];
   owners = new Map<string, string>();
   offers: Array<StoredOffer & { owner: string }> = [];
-  events = new Map<string, ClientEvent>();
+  events = new Map<string, ExecutionFrame>();
   enqueueGate: Promise<void> = Promise.resolve();
   registrationGate: Promise<void> = Promise.resolve();
 
@@ -98,7 +98,7 @@ class RecordingStore implements HubStore<Principal> {
   }
   async ingestEvents(input: HubEventBatch<Principal>) {
     this.calls.push({ method: "events", input });
-    for (const event of input.events)
+    for (const event of input.frames)
       this.events.set(
         `${input.principal.owner}:${event.executionId}:${event.eventSeq}`,
         event,
@@ -170,7 +170,7 @@ async function setup(
   assert.ok(address && typeof address === "object");
   const base = `http://127.0.0.1:${address.port}`;
   const sockets: WebSocket[] = [];
-  t.after(async () => {
+  onTestFinished(async () => {
     for (const socket of sockets) socket.terminate();
     await hub.close();
     if (server.listening) {
@@ -298,14 +298,15 @@ test("serializes hello and event batches and acknowledges the store watermark on
     register = resolve;
   });
   const { socket, messages } = await connect();
-  const event: ClientEvent = {
+  const event: ExecutionFrame = {
     executionId: "execution-one",
     eventSeq: 1,
-    type: "received",
+    kind: "status",
+    status: { phase: "starting" },
     occurredAt: "2026-09-18T00:00:00Z",
   };
   socket.send(JSON.stringify(hello));
-  socket.send(JSON.stringify({ type: "event.push", events: [event] }));
+  socket.send(JSON.stringify({ type: "frame.push", frames: [event] }));
   await until(() => store.calls.some((call) => call.method === "register"));
   assert.equal(
     store.calls.some((call) => call.method === "events"),
@@ -313,7 +314,7 @@ test("serializes hello and event batches and acknowledges the store watermark on
   );
   register();
   await until(() => messages.length === 1);
-  socket.send(JSON.stringify({ type: "event.push", events: [event] }));
+  socket.send(JSON.stringify({ type: "frame.push", frames: [event] }));
   await until(() => messages.length === 2);
   assert.deepEqual(messages, [
     { type: "event.ack", watermarks: { "execution-one": 41 } },
@@ -325,7 +326,7 @@ test("serializes hello and event batches and acknowledges the store watermark on
   assert.deepEqual(ingested[0].input, {
     principal,
     clientId: "client-1",
-    events: [event],
+    frames: [event],
   });
 });
 
@@ -430,7 +431,7 @@ test("rejects an unknown upgrade when the host did not supply an upgrade fallbac
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const socket = net.connect(address.port, "127.0.0.1");
-  t.after(async () => {
+  onTestFinished(async () => {
     socket.destroy();
     await hub.close();
     if (server.listening) {
@@ -502,7 +503,7 @@ test("closes malformed and uninitialized connections without persisting events",
   const { connect, store } = await setup(t);
   for (const message of [
     "not json",
-    JSON.stringify({ type: "event.push", events: [] }),
+    JSON.stringify({ type: "frame.push", frames: [] }),
   ]) {
     const { socket } = await connect();
     const closed = once(socket, "close");
@@ -554,7 +555,7 @@ test("failed persistence never produces a delivery or an event acknowledgement",
     throw new Error("storage unavailable");
   };
   const closed = once(socket, "close");
-  socket.send(JSON.stringify({ type: "event.push", events: [] }));
+  socket.send(JSON.stringify({ type: "frame.push", frames: [] }));
   assert.equal((await closed)[0], 1011);
   assert.deepEqual(messages, []);
 });
@@ -645,7 +646,9 @@ test("close aborts pending upgrade authorization and late authorization cannot r
     },
   });
   const socket = net.connect(Number(new URL(base).port), "127.0.0.1");
-  t.after(() => socket.destroy());
+  onTestFinished(() => {
+    socket.destroy();
+  });
   let response = "";
   socket.setEncoding("utf8");
   socket.on("data", (data) => {
@@ -696,7 +699,7 @@ test("tolerates unknown client messages without dropping the connection", async 
   socket.send(JSON.stringify(hello));
   await until(() => store.calls.some((call) => call.method === "pending"));
   socket.send(JSON.stringify({ type: "something.unknown", extra: 1 }));
-  socket.send(JSON.stringify({ type: "event.push", events: [] }));
+  socket.send(JSON.stringify({ type: "frame.push", frames: [] }));
   await until(() => messages.length === 1);
   // RecordingStore always acknowledges the persisted watermark for execution-one.
   assert.deepEqual(messages, [

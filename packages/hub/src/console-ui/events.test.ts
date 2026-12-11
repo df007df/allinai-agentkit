@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { connectAgentEvents, mergeConsoleClientObservation } from "./events.js";
 
 test("observe callbacks receive the observation inside the server's SSE envelope", () => {

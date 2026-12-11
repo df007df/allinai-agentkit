@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { runCli } from "./commands.js";
 import { COMMAND_OPTIONS } from "./commands.js";
 import { cliManual, type CliManual } from "./docs.js";

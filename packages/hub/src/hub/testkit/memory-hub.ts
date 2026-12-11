@@ -27,9 +27,9 @@ export type MemoryHub<Principal> = AgentHub<Principal> & {
   readonly store: MemoryHubStore<Principal>;
   readonly token: string;
   listClients: () => ReturnType<MemoryHubStore<Principal>["listClients"]>;
-  listEvents: (
+  listFrames: (
     executionId?: string,
-  ) => ReturnType<MemoryHubStore<Principal>["listEvents"]>;
+  ) => ReturnType<MemoryHubStore<Principal>["listFrames"]>;
   snapshot: () => MemoryHubSnapshot<Principal>;
   restore: (snapshot: MemoryHubSnapshot<Principal>) => void;
 };
@@ -63,7 +63,7 @@ export function createMemoryHub<Principal = string>(
     token,
     store,
     listClients: () => store.listClients(),
-    listEvents: (executionId) => store.listEvents(executionId),
+    listFrames: (executionId) => store.listFrames(executionId),
     snapshot: () => store.snapshot(),
     restore: (snapshot) => store.restore(snapshot),
   };

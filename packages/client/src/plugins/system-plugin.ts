@@ -3,15 +3,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import type { PluginConfig } from "./types.js";
 import type { CliManual } from "../cli/docs.js";
-import {
-  claudeHookScriptSource,
-  claudeHooksSettingsFragment,
-} from "../claude-hooks.js";
-import {
-  codexHookScriptSource,
-  codexHooksJsonSource,
-} from "../codex-hooks.js";
-import { piApprovalExtensionSource } from "../pi-approval-extension.js";
 
 /**
  * The built-in agentkit-system plugin: a local (non-git) plugin that ships
@@ -22,15 +13,14 @@ import { piApprovalExtensionSource } from "../pi-approval-extension.js";
  * it has no gitUrl: its content is generated from the CLI manual data and
  * refreshed whenever the package version changes.
  *
- * The plugin also carries per-platform tool ask-user hooks (claude
- * hooks/hooks.json + script, codex hooks/hooks.json + script) so gating is
- * delivered by enabling the plugin — scoped to the plugin, never installed
- * at user level.
+ * Tool ask-user gating no longer rides plugin hooks: every track now uses
+ * in-band approvals (codex requestApproval, pi extension_ui, claude SDK
+ * canUseTool) inside its protocol adapter.
  */
 
 export const SYSTEM_PLUGIN_ID = "agentkit-system";
 
-/** Loopback approval bridge URL; the daemon listens on this fixed port. */
+/** Loopback control endpoint retained for daemon status output compatibility. */
 export const DEFAULT_APPROVAL_ENDPOINT = "http://127.0.0.1:8787";
 
 export function systemPluginConfig(): PluginConfig {
@@ -148,8 +138,6 @@ export type InstallSystemPluginInput = {
   pluginsRoot: string;
   manual: Pick<CliManual, "commands" | "filesystem">;
   version: string;
-  /** Loopback approval bridge URL baked into the generated hook scripts. */
-  approvalEndpoint?: string;
 };
 
 export type InstallSystemPluginResult = {
@@ -190,9 +178,8 @@ function ensureGitCommit(repo: string): void {
  *
  * Generated layout:
  * - skills/client-control/SKILL.md        — client-operation guidance
- * - hooks/hooks.json + hooks/pre-tool-use.sh — claude plugin hooks component
- * - codex/hooks/hooks.json + codex/hooks/pre-tool-use.sh — codex plugin hooks
- *   (referenced from .codex-plugin/plugin.json "hooks")
+ * - skills/issues/SKILL.md                — issues workflow guidance
+ * - package.json                          — pi-package manifest (skills only)
  */
 export function installSystemPlugin(
   input: InstallSystemPluginInput,
@@ -201,29 +188,13 @@ export function installSystemPlugin(
   const skillMd = join(repo, "skills", "client-control", "SKILL.md");
   const issuesSkillMd = join(repo, "skills", "issues", "SKILL.md");
   const next = renderSystemSkill(input.manual, input.version);
-  const endpoint = input.approvalEndpoint ?? DEFAULT_APPROVAL_ENDPOINT;
 
-  // Claude hooks component: hooks/hooks.json (plugin-scoped) + script.
-  // ${CLAUDE_PLUGIN_ROOT} resolves to this repo at platform load time.
-  const claudeHookScript = join("${CLAUDE_PLUGIN_ROOT}", "hooks", "pre-tool-use.sh");
-  const claudeHooksJson = `${JSON.stringify(
-    claudeHooksSettingsFragment(claudeHookScript),
-    null,
-    2,
-  )}\n`;
-  const claudeScriptBody = claudeHookScriptSource(endpoint);
-  const codexHooksJson = codexHooksJsonSource(
-    join("${PLUGIN_ROOT}", "codex", "hooks", "pre-tool-use.sh"),
-  );
-  const codexScriptBody = codexHookScriptSource(endpoint);
-  const piExtensionBody = piApprovalExtensionSource(endpoint);
   const piPackageJson = `${JSON.stringify(
     {
       name: "agentkit-system-bundle",
       keywords: ["pi-package"],
       pi: {
         skills: ["./skills"],
-        extensions: ["./pi/extension.ts"],
       },
     },
     null,
@@ -233,39 +204,15 @@ export function installSystemPlugin(
   const generated: Array<{ path: string; body: string; mode?: number }> = [
     { path: skillMd, body: next },
     { path: issuesSkillMd, body: renderIssuesSkill() },
-    { path: join(repo, "hooks", "hooks.json"), body: claudeHooksJson },
-    {
-      path: join(repo, "hooks", "pre-tool-use.sh"),
-      body: claudeScriptBody,
-      mode: 0o755,
-    },
-    { path: join(repo, "codex", "hooks", "hooks.json"), body: codexHooksJson },
-    {
-      path: join(repo, "codex", "hooks", "pre-tool-use.sh"),
-      body: codexScriptBody,
-      mode: 0o755,
-    },
-    { path: join(repo, "pi", "extension.ts"), body: piExtensionBody },
     { path: join(repo, "package.json"), body: piPackageJson },
-    // Codex plugin manifest: registers skills + the bundled hooks component
-    // (plugin-scoped; trust still happens once in the codex TUI, or the
-    // runner passes --dangerously-bypass-hook-trust for headless runs).
-    {
-      path: join(repo, ".codex-plugin", "plugin.json"),
-      body: `${JSON.stringify(
-        {
-          name: SYSTEM_PLUGIN_ID,
-          version: input.version,
-          description: "AllInAI AgentKit built-in system plugin",
-          author: { name: "AllInAI AgentKit" },
-          skills: "./skills/",
-          hooks: "./codex/hooks/hooks.json",
-        },
-        null,
-        2,
-      )}\n`,
-    },
   ];
+
+  // Legacy hook/extension payload from the pre-in-band era: remove it so an
+  // upgraded daemon stops delivering ask-user hooks to platforms.
+  for (const legacy of ["hooks", "codex", "pi", ".codex-plugin"]) {
+    const path = join(repo, legacy);
+    if (existsSync(path)) rmSync(path, { recursive: true, force: true });
+  }
 
   const changed = generated.filter(
     (file) =>

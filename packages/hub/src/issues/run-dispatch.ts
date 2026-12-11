@@ -209,30 +209,37 @@ export function createIssueDispatcher(
         return;
       }
       if (observation.kind !== "events.ingested") return;
-      for (const event of observation.events) {
+      for (const frame of observation.frames) {
+        if (frame.kind !== "status" || frame.status.phase !== "exited") {
+          continue;
+        }
+        const outcome = frame.status.outcome;
         if (
-          event.type !== "done" &&
-          event.type !== "failed" &&
-          event.type !== "cancelled"
+          outcome !== "completed" &&
+          outcome !== "failed" &&
+          outcome !== "cancelled"
         ) {
           continue;
         }
-        const row = store.findExecutionByExecutionId(event.executionId);
+        const row = store.findExecutionByExecutionId(frame.executionId);
         if (!row || row.status !== "open") continue;
         const final =
-          store.finishExecution(event.executionId, event.type) ?? row;
+          store.finishExecution(
+            frame.executionId,
+            outcome === "completed" ? "done" : outcome,
+          ) ?? row;
 
-        if (event.type === "failed") {
+        if (outcome === "failed") {
           // The agent cannot report its own crash; the hub writes the fact.
           store.createComment({
             issueId: row.issueId,
-            body: failureBody(event.payload),
+            body: failureBody({ reason: frame.status.reason ?? frame.status.outcome }),
             author: { type: "agent", id: row.agentActorId },
             skipNotify: true,
           });
           continue;
         }
-        if (event.type === "done" && final.coalescedCommentIds.length > 0) {
+        if (outcome === "completed" && final.coalescedCommentIds.length > 0) {
           // Mentions that arrived mid-run start the next round with fresh
           // context; re-read the issue in case the agent changed its state.
           const issue = store.getIssue(row.issueId);

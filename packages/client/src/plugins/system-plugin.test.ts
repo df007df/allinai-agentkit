@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import type { CliManual } from "../cli/docs.js";
 import { PluginManager } from "./manager.js";
 import {
@@ -128,51 +128,22 @@ describe("system plugin hooks delivery", () => {
     filesystem: [],
   } as unknown as Pick<CliManual, "commands" | "filesystem">;
 
-  it("materializes claude and codex hook components with the approval endpoint", () => {
+  it("no longer materializes hook components and cleans up legacy payloads", () => {
     const root = mkdtempSync(path.join(tmpdir(), "allinai-system-hooks-"));
     directories.push(root);
-    const result = installSystemPlugin({
-      pluginsRoot: root,
-      manual,
-      version: "1.0.0",
-      approvalEndpoint: "http://127.0.0.1:8787",
+    // Simulate an older install that carried hook/extension payload.
+    mkdirSync(path.join(root, SYSTEM_PLUGIN_ID, "repo", "codex", "hooks"), {
+      recursive: true,
     });
-
-    const claudeHooks = JSON.parse(
-      readFileSync(path.join(result.repo, "hooks", "hooks.json"), "utf8"),
-    ) as {
-      hooks: {
-        PermissionRequest: Array<{ hooks: Array<{ command: string }> }>;
-      };
-    };
-    assert.equal(
-      claudeHooks.hooks.PermissionRequest[0]?.hooks[0]?.command,
-      "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use.sh",
+    writeFileSync(
+      path.join(root, SYSTEM_PLUGIN_ID, "repo", "codex", "hooks", "hooks.json"),
+      "{}",
     );
-    const claudeScript = readFileSync(
-      path.join(result.repo, "hooks", "pre-tool-use.sh"),
-      "utf8",
-    );
-    assert.match(claudeScript, /http:\/\/127\.0\.0\.1:8787\/control\/tool-approval/);
-
-    const codexHooks = JSON.parse(
-      readFileSync(path.join(result.repo, "codex", "hooks", "hooks.json"), "utf8"),
-    ) as { hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> } };
-    assert.match(
-      codexHooks.hooks.PreToolUse[0]?.hooks[0]?.command ?? "",
-      /PLUGIN_ROOT/,
-    );
-    const codexScript = readFileSync(
-      path.join(result.repo, "codex", "hooks", "pre-tool-use.sh"),
-      "utf8",
-    );
-    assert.match(codexScript, /control\/tool-approval/);
-
-    const manifest = JSON.parse(
-      readFileSync(path.join(result.repo, ".codex-plugin", "plugin.json"), "utf8"),
-    ) as { hooks: string; skills: string };
-    assert.equal(manifest.hooks, "./codex/hooks/hooks.json");
-    assert.equal(manifest.skills, "./skills/");
+    const result = installSystemPlugin({ pluginsRoot: root, manual, version: "1.0.0" });
+    assert.equal(existsSync(path.join(result.repo, "hooks")), false);
+    assert.equal(existsSync(path.join(result.repo, "codex")), false);
+    assert.equal(existsSync(path.join(result.repo, ".codex-plugin")), false);
+    assert.equal(existsSync(path.join(result.repo, "package.json")), true);
   });
 
   it("is idempotent across boots (no content churn)", () => {

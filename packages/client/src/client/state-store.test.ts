@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
-import type { ClientCommand, ClientEvent } from "./types.js";
+import { afterEach, beforeEach, describe, it } from "vitest";
+import type { ClientCommand, ExecutionFrame } from "../protocol/index.js";
 import { ClientStateStore } from "./state-store.js";
 
 const OCCURRED_AT = "2026-09-18T00:00:00.000Z";
@@ -20,12 +20,15 @@ function agentRun(executionId = "e1"): ClientCommand {
   };
 }
 
-function event(
-  executionId: string,
-  eventSeq: number,
-  type: ClientEvent["type"],
-): ClientEvent {
-  return { executionId, eventSeq, type, occurredAt: OCCURRED_AT };
+/** The projected status carried by a status frame (test helper). */
+function statusOf(frame: ExecutionFrame | undefined): {
+  phase?: string;
+  outcome?: string;
+  reason?: string;
+  prompt?: string;
+  runtime?: string;
+} {
+  return frame?.kind === "status" ? frame.status : {};
 }
 
 describe("ClientStateStore", () => {
@@ -53,13 +56,15 @@ describe("ClientStateStore", () => {
     assert.equal(duplicate.disposition, "duplicate");
     assert.equal(duplicate.execution.state, "received");
     assert.equal(store.listExecutions().length, 1);
-    assert.deepEqual(
-      store.listUnackedEvents("e1").map(({ eventSeq, type }) => ({
-        eventSeq,
-        type,
-      })),
-      [{ eventSeq: 1, type: "received" }],
-    );
+    const frames = store.listUnackedEvents("e1");
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0]?.eventSeq, 1);
+    assert.equal(frames[0]?.kind, "status");
+    assert.deepEqual(statusOf(frames[0]), {
+      phase: "starting",
+      prompt: "hello",
+      runtime: "codex",
+    });
   });
 
   it("persists a pre-run plugin snapshot and only the last successful plugin sync revision", () => {
@@ -77,24 +82,41 @@ describe("ClientStateStore", () => {
 
     assert.deepEqual(store.getExecution("e1")?.pluginSnapshot, snapshot);
     assert.equal(store.getLastPluginSyncRevision(), "plugins-v1");
-    assert.deepEqual(store.listUnackedEvents("e1")[0]?.payload, {
+    // The plugin snapshot stays a local concern; the wire status carries
+    // only the projected lifecycle and the run descriptor.
+    assert.deepEqual(statusOf(store.listUnackedEvents("e1")[0]), {
+      phase: "starting",
       prompt: "hello",
       runtime: "codex",
-      pluginSnapshot: snapshot,
     });
   });
 
-  it("retains events until the matching acknowledgement watermark", () => {
+  it("retains frames until the matching acknowledgement watermark", () => {
     store.admit(agentRun());
     assert.equal(
       store.appendEvent({
         executionId: "e1",
-        type: "progress",
+        kind: "journal",
         occurredAt: OCCURRED_AT,
+        rows: [],
       }).eventSeq,
       2,
     );
-    store.appendEvent(event("e1", 3, "progress"));
+    store.appendEvent({
+      executionId: "e1",
+      eventSeq: 3,
+      kind: "journal",
+      occurredAt: OCCURRED_AT,
+      rows: [
+        {
+          itemId: "item-1",
+          turn: "turn-1",
+          revision: 1,
+          observedAt: 0,
+          body: { kind: "tool-call", name: "bash", state: "running" },
+        },
+      ],
+    });
 
     store.acknowledge("e1", 2);
 
@@ -104,39 +126,79 @@ describe("ClientStateStore", () => {
     );
   });
 
-  it("atomically records a legal state transition and its outbox event", () => {
+  it("atomically records a legal state transition and its projected status frame", () => {
     store.admit(agentRun());
 
-    const running = store.transition("e1", "running", {
-      runtime: "codex",
-    });
+    const running = store.transition("e1", "running");
 
     assert.equal(running.eventSeq, 2);
+    assert.equal(running.kind, "status");
+    assert.deepEqual(statusOf(running), {
+      phase: "working",
+      prompt: "hello",
+      runtime: "codex",
+    });
     assert.equal(store.getExecution("e1")?.state, "running");
-    assert.deepEqual(
-      store.listUnackedEvents("e1").map((row) => row.type),
-      ["received", "running"],
-    );
+    const frames = store.listUnackedEvents("e1");
+    assert.equal(frames.length, 2);
+    assert.deepEqual(frames.map((frame) => statusOf(frame).phase), [
+      "starting",
+      "working",
+    ]);
   });
 
-  it("records cancellation before a runner launches", () => {
+  it("projects a run-approval gate as attention with the policy descriptor", () => {
+    store.admit(agentRun());
+
+    store.transition("e1", "awaiting_approval", {
+      reason: "local_policy_requires_approval",
+    });
+
+    const frame = store.listUnackedEvents("e1").at(-1);
+    assert.deepEqual(statusOf(frame), {
+      phase: "attention",
+      prompt: "hello",
+      runtime: "codex",
+      policyApproval: { runtime: "codex", prompt: "hello" },
+      reason: "local_policy_requires_approval",
+    });
+  });
+
+  it("records cancellation before a runner launches as an exited status", () => {
     store.admit(agentRun());
 
     const cancelled = store.transition("e1", "cancelled");
 
     assert.equal(cancelled.eventSeq, 2);
-    assert.equal(cancelled.type, "cancelled");
+    assert.equal(cancelled.kind, "status");
+    assert.deepEqual(statusOf(cancelled), {
+      phase: "exited",
+      outcome: "cancelled",
+      prompt: "hello",
+      runtime: "codex",
+    });
     assert.equal(store.getExecution("e1")?.state, "cancelled");
-    assert.deepEqual(
-      store.listUnackedEvents("e1").map(({ eventSeq, type }) => ({
-        eventSeq,
-        type,
-      })),
-      [
-        { eventSeq: 1, type: "received" },
-        { eventSeq: 2, type: "cancelled" },
-      ],
-    );
+    assert.equal(store.listUnackedEvents("e1").length, 2);
+  });
+
+  it("publishes mid-run attention without changing the execution state", () => {
+    store.admit(agentRun());
+    store.transition("e1", "running");
+
+    const attention = store.publishStatus("e1", {
+      phase: "attention",
+      toolName: "bash",
+      approvalRequestId: "req-1",
+    });
+
+    assert.equal(attention.kind, "status");
+    assert.equal(attention.eventSeq, 3);
+    assert.equal(store.getExecution("e1")?.state, "running");
+    assert.deepEqual(statusOf(store.listUnackedEvents("e1").at(-1)), {
+      phase: "attention",
+      toolName: "bash",
+      approvalRequestId: "req-1",
+    });
   });
 
   it("rejects illegal state transitions", () => {
@@ -148,22 +210,22 @@ describe("ClientStateStore", () => {
     );
   });
 
-  it("does not let appendEvent bypass the state machine", () => {
+  it("does not let appendEvent bypass the status projection", () => {
     store.admit(agentRun());
 
     assert.throws(
-      () => store.appendEvent(event("e1", 2, "done")),
-      /Only progress events may be appended directly/,
+      () =>
+        store.appendEvent({
+          executionId: "e1",
+          kind: "status",
+          status: { phase: "exited", outcome: "completed" },
+          occurredAt: OCCURRED_AT,
+        } as unknown as Parameters<typeof store.appendEvent>[0]),
+      /Only journal frames may be appended directly/,
     );
 
     assert.equal(store.getExecution("e1")?.state, "received");
-    assert.deepEqual(
-      store.listUnackedEvents("e1").map(({ eventSeq, type }) => ({
-        eventSeq,
-        type,
-      })),
-      [{ eventSeq: 1, type: "received" }],
-    );
+    assert.equal(store.listUnackedEvents("e1").length, 1);
   });
 
   it("marks running executions as recovery_required after restart", () => {
@@ -178,12 +240,12 @@ describe("ClientStateStore", () => {
     assert.equal(recovered.length, 1);
     assert.equal(recovered[0]?.eventSeq, 3);
     assert.equal(store.getExecution("e1")?.state, "recovery_required");
-    assert.deepEqual(
-      store.listUnackedEvents("e1").map(({ eventSeq, type }) => ({
-        eventSeq,
-        type,
-      })),
-      [{ eventSeq: 3, type: "recovery_required" }],
-    );
+    const frame = store.listUnackedEvents("e1")[0];
+    assert.deepEqual(statusOf(frame), {
+      phase: "exited",
+      outcome: "interrupted",
+      prompt: "hello",
+      runtime: "codex",
+    });
   });
 });

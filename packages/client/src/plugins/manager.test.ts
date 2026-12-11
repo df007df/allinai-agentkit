@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { createGitClient, type GitClient } from "./git.js";
 import { PluginManager } from "./manager.js";
 import type { PluginConfig } from "./types.js";

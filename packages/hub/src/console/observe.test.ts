@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
-import { afterEach, test } from "node:test";
+import { afterEach, test } from "vitest";
 import { ConsoleState } from "./state.js";
 import type { HubObservation } from "./observable-store.js";
 import {
@@ -100,7 +100,7 @@ test("observe streams snapshot frame with clients/events/serverTime/warning", as
   assert.ok(text.endsWith("\n\n"));
   const payload = JSON.parse(text.slice("event: snapshot\ndata: ".length));
   assert.ok(Array.isArray(payload.clients));
-  assert.ok(Array.isArray(payload.events));
+  assert.ok(Array.isArray(payload.frames));
   assert.ok(Array.isArray(payload.observations));
   assert.equal(typeof payload.serverTime, "number");
   assert.equal(payload.warning, "shared host");

@@ -1,4 +1,4 @@
-import { isTerminalPlatformEvent, platformErrorEvent } from "./events.js";
+import { platformErrorEvent } from "./shared/platform-event.js";
 import type {
   PlatformEvent,
   PlatformId,
@@ -15,9 +15,16 @@ const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1000;
 /**
  * Slow-failure watchdog: a healthy run emits its first event (at least
  * `init`) within seconds. Waiting far longer than that means the platform
- * CLI is stuck on network/auth/startup.
+ * child is stuck on network/auth/startup.
  */
 const DEFAULT_FIRST_EVENT_TIMEOUT_MS = 120_000;
+/**
+ * How long an in-band approval may stay unanswered before the run fails.
+ * A parked approval suspends the stall and total watchdogs — a human
+ * decision legitimately takes longer than either — so this is the only
+ * ceiling that applies while a request is open. Null parks indefinitely.
+ */
+const DEFAULT_APPROVAL_TIMEOUT_MS: number | null = null;
 
 type TimerHandle = unknown;
 
@@ -25,7 +32,7 @@ export type RunnerManagerOptions = {
   /** Platform adapters; one execution resolves its adapter by input.platform. */
   adapters?: PlatformAdapterLookup;
   /**
-   * http(s) proxy endpoint forwarded to platform CLI children as
+   * http(s) proxy endpoint forwarded to platform children as
    * HTTPS_PROXY/HTTP_PROXY (plus NO_PROXY=localhost,127.0.0.1 so hub traffic
    * stays direct). Consumed via `platformChildEnv` when constructing the
    * adapter registry; absent means inherit the daemon env as-is.
@@ -40,6 +47,8 @@ export type RunnerManagerOptions = {
    * `runner_timeout` failure carrying the phase marker.
    */
   firstEventTimeoutMs?: number;
+  /** Ceiling for one unanswered in-band approval; null parks indefinitely. */
+  approvalTimeoutMs?: number | null;
   /** Test seam for deterministic timeout coverage. */
   scheduleTimeout?: (callback: () => void, delayMs: number) => TimerHandle;
   clearScheduledTimeout?: (timer: TimerHandle) => void;
@@ -53,6 +62,11 @@ export type PlatformAdapterLookup = {
       input: PlatformRunInput,
       signal: AbortSignal,
     ): AsyncIterable<PlatformEvent>;
+    respondApproval?(
+      requestId: string,
+      decision: "allow" | "deny",
+      reason?: string,
+    ): boolean;
   };
 };
 
@@ -110,6 +124,10 @@ type ActiveRun = {
   streamSettled: boolean;
   /** Set by cancel(); an AbortError surfacing afterwards is a normal finish. */
   cancelled: boolean;
+  /** In-band approvals currently parked for this run, by relay request id. */
+  pendingApprovals: Set<string>;
+  /** Armed only while an approval parks; null parks indefinitely. */
+  approvalTimeout: TimerHandle | null;
 };
 
 function defaultScheduleTimeout(
@@ -151,7 +169,7 @@ function validatePositiveTimeout(value: number, name: string): void {
   }
 }
 
-/** Environment each platform CLI child inherits, proxy merged when set. */
+/** Environment each platform child inherits, proxy merged when set. */
 export function platformChildEnv(proxyUrl?: string): NodeJS.ProcessEnv {
   if (proxyUrl === undefined) return process.env;
   return {
@@ -165,16 +183,18 @@ export function platformChildEnv(proxyUrl?: string): NodeJS.ProcessEnv {
 /**
  * Runs platform adapters in the daemon process: one execution resolves its
  * adapter by `input.platform` and drains the adapter's event stream through
- * the four-watchdog timeout model. Tool approvals ride the plugin-delivered
- * hooks and the HTTP bridge; this manager never sees in-band approval
- * traffic, so `respondToolApproval`/`ownerOfToolApproval` remain as
- * compatibility no-ops for the bridge wiring.
+ * the watchdog model. Tool approvals are in-band: the adapter emits an
+ * `row` event carrying a pending approval, the run parks (stall/total
+ * watchdogs suspend),
+ * and `respondToolApproval` routes the human decision back into the
+ * adapter's protocol reply path.
  */
 export class InProcessRunnerManager implements RunnerManager {
   private readonly adapters: PlatformAdapterLookup;
   private readonly stallTimeoutMs: number;
   private readonly totalTimeoutMs: number;
   private readonly firstEventTimeoutMs: number;
+  private readonly approvalTimeoutMs: number | null;
   private readonly scheduleTimeout: (
     callback: () => void,
     delayMs: number,
@@ -189,9 +209,16 @@ export class InProcessRunnerManager implements RunnerManager {
     this.totalTimeoutMs = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
     this.firstEventTimeoutMs =
       options.firstEventTimeoutMs ?? DEFAULT_FIRST_EVENT_TIMEOUT_MS;
+    this.approvalTimeoutMs =
+      options.approvalTimeoutMs === undefined
+        ? DEFAULT_APPROVAL_TIMEOUT_MS
+        : options.approvalTimeoutMs;
     validatePositiveTimeout(this.stallTimeoutMs, "stallTimeoutMs");
     validatePositiveTimeout(this.totalTimeoutMs, "totalTimeoutMs");
     validatePositiveTimeout(this.firstEventTimeoutMs, "firstEventTimeoutMs");
+    if (this.approvalTimeoutMs !== null) {
+      validatePositiveTimeout(this.approvalTimeoutMs, "approvalTimeoutMs");
+    }
     this.scheduleTimeout = options.scheduleTimeout ?? defaultScheduleTimeout;
     this.clearScheduledTimeout =
       options.clearScheduledTimeout ?? defaultClearScheduledTimeout;
@@ -216,6 +243,8 @@ export class InProcessRunnerManager implements RunnerManager {
       outputClosed: false,
       streamSettled: false,
       cancelled: false,
+      pendingApprovals: new Set(),
+      approvalTimeout: null,
     };
 
     let adapter: ReturnType<PlatformAdapterLookup["get"]>;
@@ -231,6 +260,7 @@ export class InProcessRunnerManager implements RunnerManager {
 
     active.totalTimeout = this.scheduleTimeout(() => {
       if (active.streamSettled || active.outputClosed) return;
+      if (active.pendingApprovals.size > 0) return; // parked on a decision
       this.reportFailure(
         active,
         "runner_timeout",
@@ -242,6 +272,7 @@ export class InProcessRunnerManager implements RunnerManager {
 
     active.stallTimeout = this.scheduleTimeout(() => {
       if (active.streamSettled || active.outputClosed) return;
+      if (active.pendingApprovals.size > 0) return; // parked on a decision
       this.reportFailure(
         active,
         "runner_timeout",
@@ -275,21 +306,48 @@ export class InProcessRunnerManager implements RunnerManager {
     // The adapter surfaces the abort as a terminal event, a thrown
     // AbortError, or a plain stream end; drain() treats all three as a
     // graceful finish. An adapter that ignores the signal still hits the
-    // total timeout.
+    // total timeout (unless parked on an approval, which abort withdraws).
     active.abort.abort();
   }
 
   respondToolApproval(
-    _executionId: string,
-    _requestId: string,
-    _decision: "allow" | "deny",
-    _reason?: string,
+    executionId: string,
+    requestId: string,
+    decision: "allow" | "deny",
+    reason?: string,
   ): void {
-    // Hook-based approvals resolve at the HTTP bridge; nothing in this
-    // manager parks on in-band approval requests anymore.
+    const active = this.activeRuns.get(executionId);
+    if (!active || !active.pendingApprovals.has(requestId)) return;
+    const platformId = this.adapterByExecution.get(executionId);
+    if (!platformId) return;
+    let adapter: ReturnType<PlatformAdapterLookup["get"]>;
+    try {
+      adapter = this.adapters.get(platformId);
+    } catch {
+      return;
+    }
+    if (!adapter.respondApproval) return;
+    const delivered = adapter.respondApproval(requestId, decision, reason);
+    if (delivered) {
+      active.pendingApprovals.delete(requestId);
+      if (active.pendingApprovals.size === 0) {
+        if (active.approvalTimeout !== null) {
+          this.clearScheduledTimeout(active.approvalTimeout);
+          active.approvalTimeout = null;
+        }
+        // Re-arm the stall clock: the run resumes event flow after the answer.
+        this.rearmStallTimeout(active);
+      }
+    }
   }
 
-  ownerOfToolApproval(_requestId: string): string | null {
+  /** Execution → platform, recorded at start so approvals can route back. */
+  private readonly adapterByExecution = new Map<string, PlatformId>();
+
+  ownerOfToolApproval(requestId: string): string | null {
+    for (const [executionId, active] of this.activeRuns) {
+      if (active.pendingApprovals.has(requestId)) return executionId;
+    }
     return null;
   }
 
@@ -313,6 +371,7 @@ export class InProcessRunnerManager implements RunnerManager {
     adapter: ReturnType<PlatformAdapterLookup["get"]>,
     input: PlatformRunInput,
   ): Promise<void> {
+    this.adapterByExecution.set(active.executionId, adapter.id);
     try {
       for await (const event of adapter.start(input, active.abort.signal)) {
         this.handleEvent(active, event);
@@ -334,6 +393,7 @@ export class InProcessRunnerManager implements RunnerManager {
         );
       }
     } finally {
+      this.adapterByExecution.delete(active.executionId);
       this.finish(active);
     }
   }
@@ -344,10 +404,55 @@ export class InProcessRunnerManager implements RunnerManager {
       active.firstEventSeen = true;
       this.clearScheduledTimeout(active.firstEventTimeout);
     }
-    // Every arriving event proves the run is alive: restart the stall clock.
+
+    if (event.type === "row") {
+      const body = event.payload.item.body;
+      if (body.kind === "approval" && body.state === "pending") {
+        // Park: suspend stall/total, arm the approval ceiling. The row still
+        // rides the stream so the supervisor can surface it.
+        active.pendingApprovals.add(body.requestId);
+        active.events.push(event);
+        if (active.approvalTimeout === null && this.approvalTimeoutMs !== null) {
+          const timer = this.scheduleTimeout(() => {
+            this.reportFailure(
+              active,
+              "approval_timeout",
+              `Tool approval ${body.requestId} was not answered within ${this.approvalTimeoutMs}ms`,
+            );
+          }, this.approvalTimeoutMs);
+          unrefTimer(timer);
+          active.approvalTimeout = timer;
+        }
+        // Every arriving event still proves liveness for first-event purposes.
+        return;
+      }
+    }
+
+    if (event.type === "done" || event.type === "error") {
+      active.streamSettled = true;
+      // Every arriving event proves the run is alive: restart the stall clock.
+      this.clearScheduledTimeout(active.stallTimeout);
+      active.events.push(event);
+      // Settle synchronously so consumers finishing their collect() observe
+      // hasActiveExecution=false without an extra tick; drain()'s finally
+      // remains as the idempotent path for stream ends without a terminal.
+      this.finish(active);
+      return;
+    }
+
+    // Every arriving event proves the run is alive: restart the stall clock
+    // (unless parked on a decision, which owns its own ceiling).
+    if (active.pendingApprovals.size === 0) {
+      this.rearmStallTimeout(active);
+    }
+    active.events.push(event);
+  }
+
+  private rearmStallTimeout(active: ActiveRun): void {
     this.clearScheduledTimeout(active.stallTimeout);
     active.stallTimeout = this.scheduleTimeout(() => {
       if (active.streamSettled || active.outputClosed) return;
+      if (active.pendingApprovals.size > 0) return;
       this.reportFailure(
         active,
         "runner_timeout",
@@ -356,14 +461,6 @@ export class InProcessRunnerManager implements RunnerManager {
       );
     }, this.stallTimeoutMs);
     unrefTimer(active.stallTimeout);
-
-    active.events.push(event);
-    if (!isTerminalPlatformEvent(event)) return;
-    active.streamSettled = true;
-    // Settle synchronously so consumers finishing their collect() observe
-    // hasActiveExecution=false without an extra tick; drain()'s finally
-    // remains as the idempotent path for stream ends without a terminal.
-    this.finish(active);
   }
 
   private reportFailure(
@@ -384,12 +481,17 @@ export class InProcessRunnerManager implements RunnerManager {
     this.clearScheduledTimeout(active.totalTimeout);
     this.clearScheduledTimeout(active.stallTimeout);
     this.clearScheduledTimeout(active.firstEventTimeout);
+    if (active.approvalTimeout !== null) {
+      this.clearScheduledTimeout(active.approvalTimeout);
+      active.approvalTimeout = null;
+    }
   }
 
   private finish(active: ActiveRun): void {
     this.clearAllTimers(active);
     active.events.close();
     this.activeRuns.delete(active.executionId);
+    this.adapterByExecution.delete(active.executionId);
     if (this.activeRuns.size === 0) {
       for (const resolve of this.idleWaiters) resolve();
       this.idleWaiters.clear();

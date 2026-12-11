@@ -42,48 +42,103 @@ export type ClientCommand =
       reason?: string;
     };
 
-export const CLIENT_EVENT_TYPES = [
-  "received",
-  "running",
-  "awaiting_approval",
-  "progress",
-  "done",
+/**
+ * Host-projected execution lifecycle, Orca 同构：内容全部住在 journal 行里，
+ * 生命周期是宿主投影出的单一 status，独立帧供下游读状态。值域参照 Orca 的
+ * working/attention（agentkit 用 starting/exited 替换无业的 idle——run 有终局）。
+ */
+export const EXECUTION_PHASES = [
+  "starting",
+  "working",
+  "attention",
+  "exited",
+] as const;
+
+export type ExecutionPhase = (typeof EXECUTION_PHASES)[number];
+
+/** Terminal outcomes; present only on phase "exited". */
+export const EXECUTION_OUTCOMES = [
+  "completed",
   "failed",
   "cancelled",
-  "recovery_required",
   "rejected",
+  "interrupted",
 ] as const;
 
-export type ClientEventType = (typeof CLIENT_EVENT_TYPES)[number];
+export type ExecutionOutcome = (typeof EXECUTION_OUTCOMES)[number];
 
 /**
- * Content dimension of a progress event: what the runtime actually did.
- * Orthogonal to the lifecycle `type`; terminal lifecycle events omit it.
+ * The single projected status for one execution: derived by the host from the
+ * journal rows and its own run state — never a journal row itself (Orca:
+ * "Host-projected list status avoids client transcript replay").
  */
-export const CLIENT_EVENT_CONTENT_TYPES = [
-  "init",
-  "text_delta",
-  "thinking_delta",
-  "tool",
-  "vendor",
-] as const;
-
-export type ClientEventContentType =
-  (typeof CLIENT_EVENT_CONTENT_TYPES)[number];
-
-export type ClientEvent = {
-  executionId: string;
-  eventSeq: number;
-  type: ClientEventType;
-  /** Present only when `type` is "progress"; names the payload shape. */
-  eventType?: ClientEventContentType;
-  payload?: Record<string, unknown>;
-  occurredAt: string;
+export type ProjectedExecutionStatus = {
+  phase: ExecutionPhase;
+  /** Present only on phase "exited". */
+  outcome?: ExecutionOutcome;
+  /** Human-readable reason (policy denial, failure, interruption). */
+  reason?: string;
+  /** What the run was asked to do (Orca carries latestPrompt on status). */
+  prompt?: string;
+  runtime?: RuntimeId;
+  /** working/attention: the tool the run is currently inside. */
+  toolName?: string;
+  /** attention: the pending in-band approval's requestId. */
+  approvalRequestId?: string;
+  /** attention: run-approval policy gate descriptor. */
+  policyApproval?: { runtime: RuntimeId; prompt: string };
+  /** Platform session descriptor (resume handle) once the provider reports one. */
+  runtimeSessionId?: string;
 };
 
-export type ClientEventBatch = {
-  type: "event.push";
-  events: ClientEvent[];
+/** Additive ephemeral state riding journal frames (Orca rides the same class of
+ * additive fields — activity, contextUsage — on its batches). */
+export type ExecutionEphemerals = {
+  session?: {
+    runtimeSessionId: string;
+    resumed?: boolean;
+    cwd?: string;
+    model?: string;
+  };
+  usage?: { inputTokens: number; outputTokens: number };
+  activity?: { text: string };
+};
+
+/**
+ * One sequenced frame for an execution. Two kinds only: journal frames carry
+ * item-keyed snapshot rows plus additive ephemerals; status frames carry the
+ * host-projected single status. `(executionId, eventSeq)` deduplicates.
+ */
+export type ExecutionFrame =
+  | {
+      executionId: string;
+      eventSeq: number;
+      kind: "journal";
+      occurredAt: string;
+      rows: ExecutionRow[];
+      ephemerals?: ExecutionEphemerals;
+    }
+  | {
+      executionId: string;
+      eventSeq: number;
+      kind: "status";
+      occurredAt: string;
+      status: ProjectedExecutionStatus;
+    };
+
+/** Structurally validated journal row on the wire (body is track-contract data). */
+export type ExecutionRow = {
+  itemId: string;
+  turn: string;
+  revision: number;
+  observedAt: number;
+  settled?: true;
+  body: Record<string, unknown>;
+};
+
+export type ExecutionFrameBatch = {
+  type: "frame.push";
+  frames: ExecutionFrame[];
 };
 
 /** Hub desired plugin state; installation remains a local client concern. */
@@ -137,7 +192,7 @@ export type HubRuntimeRegistration = {
 
 export type HubRuntimeHeartbeat = { runtimeId: string };
 
-/** A non-executing embedded Hub audit event. Client executions use ClientEvent. */
+/** A non-executing embedded Hub audit event. Client executions use ExecutionFrame. */
 export type HubRuntimeEvent = {
   sessionId: string;
   seq: number;

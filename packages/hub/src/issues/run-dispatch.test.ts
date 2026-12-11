@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "vitest";
 import { IssueStore } from "./store.js";
 import {
   buildIssueTriggerPrompt,
   createIssueDispatcher,
 } from "./run-dispatch.js";
 import { formatMentionLink } from "./mention.js";
-import type { ClientCommand, ClientEvent } from "../protocol/index.js";
+import type { ClientCommand } from "../protocol/index.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -40,18 +40,24 @@ function harness(store: IssueStore) {
   return { dispatcher, offers };
 }
 
-function eventObservation(events: Array<Partial<ClientEvent>>) {
+function statusObservation(
+  statuses: Array<{ outcome: "completed" | "failed"; reason?: string }>,
+) {
   return {
     kind: "events.ingested" as const,
     clientId: "agent-a",
-    count: events.length,
+    count: statuses.length,
     at: Date.now(),
-    events: events.map((event, index) => ({
+    frames: statuses.map((status, index) => ({
       executionId: "id-1",
       eventSeq: index + 1,
-      type: "done" as const,
+      kind: "status" as const,
+      status: {
+        phase: "exited" as const,
+        outcome: status.outcome,
+        ...(status.reason !== undefined ? { reason: status.reason } : {}),
+      },
       occurredAt: new Date().toISOString(),
-      ...event,
     })),
   };
 }
@@ -153,7 +159,7 @@ describe("issue dispatcher", () => {
     );
 
     dispatcher.onObservation(
-      eventObservation([{ type: "done", executionId: "id-1" }]),
+      statusObservation([{ outcome: "completed" }]),
     );
     assert.equal(store.findExecutionByExecutionId("id-1")!.status, "done");
     assert.equal(offers.length, 2, "done re-arms with parked comments");
@@ -180,12 +186,8 @@ describe("issue dispatcher", () => {
     dispatcher.onAgentMention({ issue, comment: parked, mentioned: [{ type: "agent", id: "agent-a" }] });
 
     dispatcher.onObservation(
-      eventObservation([
-        {
-          type: "failed",
-          executionId: "id-1",
-          payload: { reason: "platform missing", stderrTail: "boom" },
-        },
+      statusObservation([
+        { outcome: "failed", reason: "platform missing" },
       ]),
     );
     assert.equal(offers.length, 1, "failure does not re-arm");
